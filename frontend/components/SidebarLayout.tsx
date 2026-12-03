@@ -35,7 +35,9 @@ import {
   FileText,
   Calculator,
   UserCog,
-  Users
+  Users,
+  Globe,
+  SlidersHorizontal
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
@@ -287,6 +289,13 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
         active: pathname === "/contador",
       },
       {
+        id: "mantenimiento",
+        label: "Mantenimiento",
+        icon: SlidersHorizontal,
+        href: "/contador/mantenimiento",
+        active: pathname.startsWith("/contador/mantenimiento"),
+      },
+      {
         id: "clientes",
         label: "Directorio de Clientes",
         icon: Building2,
@@ -337,14 +346,14 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
       },
       {
         id: "plame",
-        label: "Planilla PLAME",
+        label: "PLAME",
         icon: Users,
         href: "/contador/plame",
         active: pathname.startsWith("/contador/plame"),
       },
       {
         id: "perfil",
-        label: "Mi Perfil",
+        label: "Perfil",
         icon: UserCog,
         href: "/contador/perfil",
         active: pathname.startsWith("/contador/perfil"),
@@ -403,11 +412,10 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
           {/* Botón Mi Perfil */}
           <Link
             href="/contador/perfil"
-            className={`p-2 rounded-md hover:bg-slate-800 transition-colors ${
-              pathname.startsWith("/contador/perfil")
-                ? "bg-slate-800 text-blue-400"
-                : "text-slate-200 hover:text-blue-400"
-            }`}
+            className={`p-2 rounded-md hover:bg-slate-800 transition-colors ${pathname.startsWith("/contador/perfil")
+              ? "bg-slate-800 text-blue-400"
+              : "text-slate-200 hover:text-blue-400"
+              }`}
             title="Configurar Perfil del Contador"
           >
             <UserCog className="h-5 w-5" />
@@ -460,7 +468,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                     <User className="h-6 w-6 sm:h-8 sm:w-8" />
                   </div>
                   <h3 className="font-bold text-white group-hover:text-blue-400 text-xs sm:text-sm leading-snug transition-colors">
-                    {user?.nombre || "Lic. Guillermo Lozano"}
+                    {user?.nombre}
                   </h3>
                   <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate max-w-[200px]">
                     {user?.colegiatura ? `${user.colegiatura} • ` : ""}{user?.email || "contador@contasync.pe"}
@@ -994,61 +1002,6 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
               {/* PESTAÑA 2: CREDENCIALES SOL & CONEXIÓN SUNAT */}
               {activeClienteTab === "SUNAT" && (
                 <div className="space-y-3.5 pl-1 animate-fade-in">
-                  {/* Tarjeta de Estado de Conexión actual */}
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <span className="text-[10px] text-slate-400 font-semibold block uppercase">Estado de Conexión SOL:</span>
-                      <div className="flex items-center gap-2">
-                        {clienteEnEdicion?.sunat_estado_conexion === "CONECTADO" ? (
-                          <Badge variant="success" className="text-[10px] gap-1 font-bold">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            CONECTADO Y AUTENTICADO
-                          </Badge>
-                        ) : nuevoUsuarioSol ? (
-                          <Badge variant="warning" className="text-[10px] font-bold">
-                            PENDIENTE DE VALIDAR TOKEN
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary" className="text-[10px] text-slate-400">
-                            NO CONFIGURADO
-                          </Badge>
-                        )}
-                      </div>
-                      {clienteEnEdicion?.sunat_ultimo_acceso && (
-                        <p className="text-[10px] text-slate-500">
-                          Último acceso: {new Date(clienteEnEdicion.sunat_ultimo_acceso).toLocaleString("es-PE")}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={handleValidarSunatEnModalCliente}
-                        disabled={sunatValidando || !nuevoUsuarioSol}
-                        className="h-7 text-xs border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 gap-1.5 cursor-pointer shadow-xs"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${sunatValidando ? "animate-spin" : ""}`} />
-                        <span>{sunatValidando ? "Validando..." : "Validar Conexión"}</span>
-                      </Button>
-
-                      {clienteEnEdicion && nuevoUsuarioSol && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={handleAutologinEnModalCliente}
-                          className="h-7 text-xs border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 gap-1 cursor-pointer"
-                          title="Abrir sesión en SUNAT SOL"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Login</span>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
 
                   {/* Campos de Usuario y Clave SOL */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1325,10 +1278,10 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
             <DialogHeader className="shrink-0">
               <DialogTitle className="text-base font-bold flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 text-blue-600" />
-                Credenciales Clave SOL & Autenticación SUNAT
+                Credenciales SOL & API SUNAT por Cliente
               </DialogTitle>
               <DialogDescription className="text-xs">
-                Registre las credenciales oficiales de SUNAT Operaciones en Línea (SOL) para generar tokens de consulta, autologuearse y sincronizar el Buzón Electrónico.
+                Registre las credenciales oficiales de SUNAT Operaciones en Línea (SOL) y API Servicios Web (SIRE) asignadas específicamente a este cliente.
               </DialogDescription>
             </DialogHeader>
 
@@ -1386,7 +1339,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                     <Input
                       id="claveSol"
                       type={showClaveSol ? "text" : "password"}
-                      placeholder="••••••••••••"
+                      placeholder={clienteParaSunat?.tiene_clave_sol ? "•••••••• (Registrada - Dejar en blanco para mantener)" : "Clave SOL (Mín. 4 caracteres)"}
                       value={claveSol}
                       onChange={(e) => setClaveSol(e.target.value)}
                       className="text-xs h-8 pr-8"
@@ -1491,41 +1444,55 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                 )}
               </div>
 
-              {/* Opciones Avanzadas (Client ID y Client Secret de SUNAT API) */}
-              <details className="group border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 bg-slate-50/50 dark:bg-slate-900/40">
-                <summary className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 cursor-pointer list-none flex items-center justify-between">
-                  <span>Credenciales Avanzadas API REST SUNAT (Opcional)</span>
-                  <span className="text-[10px] text-blue-600 group-open:rotate-90 transition-transform">▸</span>
-                </summary>
-                <div className="pt-2 space-y-2">
-                  <p className="text-[10px] text-slate-500">
-                    Solo requerido si la empresa ha creado una aplicación en el menú SUNAT Operaciones en Línea &gt; "Gestión de Aplicaciones".
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-0.5">
-                      <Label htmlFor="sunatClientId" className="text-[10px]">Client ID:</Label>
-                      <Input
-                        id="sunatClientId"
-                        placeholder="Ej: 5b6c8d7e-..."
-                        value={sunatClientId}
-                        onChange={(e) => setSunatClientId(e.target.value)}
-                        className="text-xs h-7 font-mono"
-                      />
+              {/* Credenciales de la API SUNAT (SIRE y Servicios Web por Cliente) */}
+              <div className="border border-blue-200/80 dark:border-blue-900/60 rounded-xl p-3 bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800 dark:text-slate-100">
+                    <Globe className="h-4 w-4 text-blue-600" />
+                    <span>API Web SUNAT SIRE (Por Cliente)</span>
+                  </div>
+                  {clienteParaSunat?.sunat_client_id ? (
+                    <Badge variant="outline" className="text-[10px] text-emerald-700 dark:text-emerald-300 border-emerald-300 bg-emerald-50 dark:bg-emerald-950/50">
+                      ✓ Client ID Asociado
+                    </Badge>
+                  ) : (
+                    <Badge variant="secondary" className="text-[10px] text-slate-500">
+                      Opcional para SIRE
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Credenciales generadas específicamente para este contribuyente en SUNAT SOL (Gestión de Aplicaciones) para sincronizar compras y ventas en tiempo real vía SIRE.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                  <div className="space-y-1">
+                    <Label htmlFor="sunatClientId" className="text-xs font-semibold">Client ID de SUNAT:</Label>
+                    <Input
+                      id="sunatClientId"
+                      placeholder="Ej: 7c4e9f1a-b32d-4f8a-912c-..."
+                      value={sunatClientId}
+                      onChange={(e) => setSunatClientId(e.target.value)}
+                      className="text-xs h-8 font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="sunatClientSecret" className="text-xs font-semibold">Client Secret:</Label>
+                      {clienteParaSunat?.tiene_sunat_client_secret && (
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">✓ Registrado</span>
+                      )}
                     </div>
-                    <div className="space-y-0.5">
-                      <Label htmlFor="sunatClientSecret" className="text-[10px]">Client Secret:</Label>
-                      <Input
-                        id="sunatClientSecret"
-                        type="password"
-                        placeholder="••••••••"
-                        value={sunatClientSecret}
-                        onChange={(e) => setSunatClientSecret(e.target.value)}
-                        className="text-xs h-7 font-mono"
-                      />
-                    </div>
+                    <Input
+                      id="sunatClientSecret"
+                      type="password"
+                      placeholder={clienteParaSunat?.tiene_sunat_client_secret ? "•••••••• (Registrado - Dejar en blanco para mantener)" : "Secret de la API SUNAT"}
+                      value={sunatClientSecret}
+                      onChange={(e) => setSunatClientSecret(e.target.value)}
+                      className="text-xs h-8 font-mono"
+                    />
                   </div>
                 </div>
-              </details>
+              </div>
             </div>
 
             <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-slate-100 dark:border-slate-800 shrink-0">

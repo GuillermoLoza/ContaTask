@@ -67,6 +67,7 @@ export interface Cliente {
   tiene_clave_sol?: boolean;
   sunat_client_id?: string;
   sunat_client_secret?: string;
+  tiene_sunat_client_secret?: boolean;
   sunat_estado_conexion?: "NO_CONFIGURADO" | "PENDIENTE_VALIDACION" | "CONECTADO" | "ERROR";
   sunat_token_expires_at?: string;
   sunat_ultimo_acceso?: string;
@@ -207,6 +208,25 @@ export function checkInactivityTimeout(): boolean {
   return false;
 }
 
+async function fetchWithRetry(url: string, options: RequestInit, retries = 0, delay = 300): Promise<Response> {
+  try {
+    return await fetch(url, options);
+  } catch (err: any) {
+    if (retries > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      // Alternar entre localhost y 127.0.0.1 en caso de desajuste IPv4/IPv6 en Windows
+      let nextUrl = url;
+      if (url.includes("localhost:5000")) {
+        nextUrl = url.replace("localhost:5000", "127.0.0.1:5000");
+      } else if (url.includes("127.0.0.1:5000")) {
+        nextUrl = url.replace("127.0.0.1:5000", "localhost:5000");
+      }
+      return fetchWithRetry(nextUrl, options, retries - 1, delay * 1.5);
+    }
+    throw err;
+  }
+}
+
 async function request(endpoint: string, options: RequestInit = {}) {
   // Comprobar inactividad
   if (checkInactivityTimeout()) {
@@ -221,10 +241,27 @@ async function request(endpoint: string, options: RequestInit = {}) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+    }, 0);
+  } catch (netErr: any) {
+    // Si la conexión directa falló y estamos en el navegador, intentar proxy relativo /api
+    if (typeof window !== "undefined" && !API_BASE_URL.startsWith("/")) {
+      try {
+        res = await fetch(`/api${endpoint}`, {
+          ...options,
+          headers,
+        });
+      } catch (_) {
+        throw new Error("El servidor backend aún no está respondiendo. Por favor verifique que el servicio esté iniciado en el puerto 5000.");
+      }
+    } else {
+      throw new Error("No se pudo conectar con el servidor backend (puerto 5000). Verifique su conexión.");
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
 
@@ -233,7 +270,13 @@ async function request(endpoint: string, options: RequestInit = {}) {
       clearSession();
       window.location.href = "/login?unauthorized=true";
     }
-    throw new Error(data.error || `Error en la petición HTTP: ${res.status}`);
+    if (res.status === 500 && (typeof data?.error === "string" && data.error.includes("ECONNREFUSED"))) {
+      throw new Error("El servidor backend (puerto 5000) no se encuentra disponible. Verifique que el servicio esté iniciado.");
+    }
+    const err: any = new Error(data.error || `Error en la petición HTTP: ${res.status}`);
+    err.status = res.status;
+    err.payload = data;
+    throw err;
   }
 
   return data;
@@ -267,7 +310,7 @@ export const api = {
     return data;
   },
 
-  forgotPassword: (email: string): Promise<{ success: boolean; message: string; devCode?: string }> =>
+  forgotPassword: (email: string): Promise<{ success: boolean; message: string; smtpConfigured?: boolean; smtpWarning?: string }> =>
     request("/auth/forgot-password", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -331,6 +374,7 @@ export const api = {
 
   // Clientes
   getClientes: () => request("/clientes"),
+  getClientesActivos: () => request("/clientes/activos"),
   getCliente: (idOrRuc: string | number) => request(`/clientes/${idOrRuc}`),
   createCliente: (clienteData: Partial<Cliente>) =>
     request("/clientes", {
@@ -887,7 +931,39 @@ export const api = {
   getSirePropuesta: (clienteId: number | string, periodo: string, tipo: "RCE" | "RVIE" = "RCE"): Promise<{ success: boolean; propuesta: SirePropuesta; comprobantes: SireComprobante[]; metricas: SireMetricas }> =>
     request(`/sire/${clienteId}/propuesta?periodo=${periodo}&tipo=${tipo}`),
 
-  extraerSirePropuesta: (clienteId: number | string, periodo: string, tipo: "RCE" | "RVIE" = "RCE", opciones?: { ambiente?: "prod" | "beta"; forzarApi?: boolean }): Promise<{ success: boolean; message: string; propuesta: SirePropuesta }> =>
+  extraerSirePropuesta: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    opciones?: {
+      ambiente?: "prod" | "beta";
+      forzarApi?: boolean;
+      codTipoArchivo?: "0" | "1";
+      codOrigenEnvio?: "1" | "2";
+    }
+  ): Promise<{
+    success: boolean;
+    message: string;
+    propuesta: SirePropuesta;
+    numTicket?: string | null;
+    estadoTicket?: {
+      codEstado?: string | null;
+      desEstado?: string | null;
+      archivosReporte?: Array<{ nomArchivoReporte: string; codTipoArchivoReporte?: string | null }>;
+    } | null;
+    archivo?: {
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      isZip: boolean;
+      base64: string;
+      archivosInternos?: string[];
+    } | null;
+    urlConsultada?: string;
+    statusHttp?: number;
+    totalRegistrosApi?: number;
+    rawResponse?: any;
+  }> =>
     request(`/sire/${clienteId}/extraer`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -942,15 +1018,240 @@ export const api = {
   getLiquidacionTributaria: (clienteId: number | string, periodo: string): Promise<{ success: boolean; liquidacion: DeclaracionMensual }> =>
     request(`/sire/${clienteId}/liquidacion?periodo=${periodo}`),
 
-  declararYGenerarNps: (clienteId: number | string, periodo: string): Promise<{ success: boolean; declaracion: DeclaracionMensual }> =>
+  compararLiquidacionSunat: (
+    clienteId: number | string,
+    periodo: string,
+    payload: { calculoSunatIgv?: number | string; calculoSunatRenta?: number | string; coeficienteRenta?: number | string }
+  ): Promise<{ success: boolean; message: string; liquidacion: DeclaracionMensual }> =>
+    request(`/sire/${clienteId}/liquidacion/comparar`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ periodo, ...payload })
+    }),
+
+  declararYGenerarNps: (
+    clienteId: number | string,
+    periodo: string,
+    opciones?: { nps?: string; numeroOrdenDj?: string; enviarNotificacion?: boolean }
+  ): Promise<{ success: boolean; declaracion: DeclaracionMensual }> =>
     request(`/sire/${clienteId}/declarar-nps`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ periodo, ...opciones })
+    }),
+
+  notificarClienteLiquidacion: (
+    clienteId: number | string,
+    periodo: string
+  ): Promise<{ success: boolean; message: string; declaracion: DeclaracionMensual; resultados?: any }> =>
+    request(`/sire/${clienteId}/notificar-pago`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ periodo })
     }),
 
+  descargarConstanciaPresentacion: async (clienteId: number | string, periodo: string) => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/sire/${clienteId}/constancia-presentacion?periodo=${encodeURIComponent(periodo)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || "Error al descargar la constancia de presentación");
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `CONSTANCIA_FV0621_${periodo.replace(/\D/g, "")}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  descargarPlanoSireAutenticado: async (clienteId: number | string, periodo: string, tipo: "RCE" | "RVIE" = "RCE") => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/sire/${clienteId}/archivo-plano?periodo=${encodeURIComponent(periodo)}&tipo=${tipo}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || "Error al descargar el archivo plano TXT SUNAT");
+    }
+    const cd = res.headers.get("content-disposition") || "";
+    const match = cd.match(/filename="?([^"]+)"?/i);
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = match?.[1] || `LE_${tipo}_${periodo.replace(/\D/g, "")}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  getDeclaracionesCliente: (ruc: string): Promise<{ success: boolean; declaraciones: DeclaracionMensual[] }> =>
+    request(`/sire/cliente/${encodeURIComponent(ruc)}/declaraciones`),
+
+  subirComprobantePagoDeclaracion: async (
+    declaracionId: number | string,
+    file: File,
+    datos?: { numeroOperacion?: string; montoPagado?: string | number; banco?: string }
+  ): Promise<{ success: boolean; message: string; declaracion: DeclaracionMensual }> => {
+    const token = getToken();
+    const formData = new FormData();
+    formData.append("comprobante", file);
+    if (datos?.numeroOperacion) formData.append("numeroOperacion", datos.numeroOperacion);
+    if (datos?.montoPagado !== undefined) formData.append("montoPagado", String(datos.montoPagado));
+    if (datos?.banco) formData.append("banco", datos.banco);
+
+    const res = await fetch(`${API_BASE_URL}/sire/declaraciones/${declaracionId}/comprobante-pago`, {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: formData
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || "Error al enviar comprobante de pago");
+    }
+    return data;
+  },
+
+  registrarPagoDeclaracion: (
+    declaracionId: number | string,
+    opciones?: { aprobado?: boolean; observacion?: string }
+  ): Promise<{ success: boolean; message: string; declaracion: DeclaracionMensual }> =>
+    request(`/sire/declaraciones/${declaracionId}/registrar-pago`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opciones || { aprobado: true })
+    }),
+
+  descargarComprobantePagoDeclaracion: async (declaracionId: number | string, nombreSugerido?: string) => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/sire/declaraciones/${declaracionId}/comprobante-pago/file`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || "Error al abrir comprobante de pago");
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const win = window.open(url, "_blank");
+    if (!win) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = nombreSugerido || `comprobante_pago_${declaracionId}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  },
+
   getDescargaPlanoSireUrl: (clienteId: number | string, periodo: string, tipo: "RCE" | "RVIE" = "RCE"): string =>
     `${API_BASE_URL}/sire/${clienteId}/archivo-plano?periodo=${periodo}&tipo=${tipo}`,
+
+  sireAceptarPropuesta: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    ambiente: "prod" | "beta" = "prod"
+  ): Promise<{
+    success: boolean;
+    numTicket: string;
+    fecRecepcion: string;
+    codEstado: string;
+    desEstado: string;
+    mensaje: string;
+    simulado?: boolean;
+    raw?: any;
+  }> =>
+    request(`/sire/${clienteId}/api-directa/aceptar-propuesta`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ periodo, tipo, ambiente })
+    }),
+
+  sireReemplazarPropuesta: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    opciones?: { ambiente?: "prod" | "beta"; archivoNombre?: string; contenidoBase64?: string }
+  ): Promise<{
+    success: boolean;
+    numTicket: string;
+    fecRecepcion: string;
+    codEstado: string;
+    desEstado: string;
+    mensaje: string;
+    simulado?: boolean;
+    raw?: any;
+  }> =>
+    request(`/sire/${clienteId}/api-directa/reemplazar-propuesta`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ periodo, tipo, ...opciones })
+    }),
+
+  sireRegistrarPreliminar: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    ambiente: "prod" | "beta" = "prod"
+  ): Promise<{
+    success: boolean;
+    numTicket: string;
+    numConstancia?: string;
+    fecGeneracion?: string;
+    codEstado: string;
+    desEstado: string;
+    mensaje: string;
+    simulado?: boolean;
+    raw?: any;
+  }> =>
+    request(`/sire/${clienteId}/api-directa/registrar-preliminar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ periodo, tipo, ambiente })
+    }),
+
+  sireConsultarTicket: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    ticket: string,
+    ambiente: "prod" | "beta" = "prod"
+  ): Promise<{
+    success: boolean;
+    numTicket: string;
+    codEstado: string;
+    desEstado: string;
+    fecRespuesta: string;
+    mensaje?: string;
+    simulado?: boolean;
+    raw?: any;
+  }> =>
+    request(`/sire/${clienteId}/api-directa/consultar-ticket?periodo=${periodo}&tipo=${tipo}&ticket=${encodeURIComponent(ticket)}&ambiente=${ambiente}`),
+
+  sireConsultarPropuestaDirecta: (
+    clienteId: number | string,
+    periodo: string,
+    tipo: "RCE" | "RVIE" = "RCE",
+    ambiente: "prod" | "beta" = "prod",
+    pagina = 1
+  ): Promise<{
+    success: boolean;
+    periodo: string;
+    tipoRegistro: string;
+    totalRegistros: number;
+    comprobantes: any[];
+    modo?: string;
+    aviso?: string;
+  }> =>
+    request(`/sire/${clienteId}/api-directa/consultar-propuesta?periodo=${periodo}&tipo=${tipo}&ambiente=${ambiente}&pagina=${pagina}`),
 
   getPlamePeriodo: (clienteId: number | string, periodo: string): Promise<{ success: boolean; periodo: PlamePeriodo; trabajadores: PlameTrabajador[]; metricas: any }> =>
     request(`/plame/${clienteId}/periodo?periodo=${periodo}`),
@@ -980,6 +1281,68 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ periodo })
+    }),
+
+  // ==========================================
+  // DATOS MAESTROS Y MANTENIMIENTO
+  // ==========================================
+  getAniosFiscales: (): Promise<{ success: boolean; anios: AnioFiscal[] }> =>
+    request("/mantenimiento/anios"),
+
+  createAnioFiscal: (data: Partial<AnioFiscal> & { autogenerarPeriodos?: boolean }): Promise<{ success: boolean; message: string; anio: AnioFiscal }> =>
+    request("/mantenimiento/anios", {
+      method: "POST",
+      body: JSON.stringify(data)
+    }),
+
+  updateAnioFiscal: (id: number, data: Partial<AnioFiscal>): Promise<{ success: boolean; message: string; anio: AnioFiscal }> =>
+    request(`/mantenimiento/anios/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(data)
+    }),
+
+  deleteAnioFiscal: (id: number): Promise<{ success: boolean; message: string }> =>
+    request(`/mantenimiento/anios/${id}`, {
+      method: "DELETE"
+    }),
+
+  generarPeriodosAnio: (anio: number): Promise<{ success: boolean; message: string; result: any }> =>
+    request(`/mantenimiento/anios/${anio}/generar-periodos`, {
+      method: "POST"
+    }),
+
+  getPeriodosFiscales: (query?: { anio?: number | string; estado?: string; soloActivos?: boolean }): Promise<{ success: boolean; periodos: PeriodoFiscal[] }> => {
+    const params = new URLSearchParams();
+    if (query?.anio) params.append("anio", String(query.anio));
+    if (query?.estado) params.append("estado", query.estado);
+    if (query?.soloActivos) params.append("soloActivos", "true");
+    const qs = params.toString();
+    return request(`/mantenimiento/periodos${qs ? `?${qs}` : ""}`);
+  },
+
+  getPeriodoActual: (): Promise<{ success: boolean; periodo: PeriodoFiscal }> =>
+    request("/mantenimiento/periodo-actual"),
+
+  createPeriodoFiscal: (data: Partial<PeriodoFiscal>): Promise<{ success: boolean; message: string; periodo: PeriodoFiscal }> =>
+    request("/mantenimiento/periodos", {
+      method: "POST",
+      body: JSON.stringify(data)
+    }),
+
+  updatePeriodoFiscal: (id: number, data: Partial<PeriodoFiscal>): Promise<{ success: boolean; message: string; periodo: PeriodoFiscal }> =>
+    request(`/mantenimiento/periodos/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(data)
+    }),
+
+  setPeriodoActual: (id: number): Promise<{ success: boolean; message: string; periodo: PeriodoFiscal }> =>
+    request(`/mantenimiento/periodos/${id}/actual`, {
+      method: "PUT"
+    }),
+
+  deletePeriodoFiscal: (id: number): Promise<{ success: boolean; message: string }> =>
+    request(`/mantenimiento/periodos/${id}`, {
+      method: "DELETE"
     }),
 };
 
@@ -1122,6 +1485,7 @@ export interface SunatCredenciales {
   usuario_sol: string;
   tiene_clave_sol: boolean;
   sunat_client_id?: string;
+  tiene_sunat_client_secret?: boolean;
   sunat_estado_conexion: "NO_CONFIGURADO" | "PENDIENTE_VALIDACION" | "CONECTADO" | "ERROR";
   sunat_token_expires_at?: string;
   sunat_ultimo_acceso?: string;
@@ -1337,11 +1701,21 @@ export interface DeclaracionMensual {
   calculo_sunat_igv?: number;
   calculo_sunat_renta?: number;
   estado_coincidencia: "COINCIDE" | "DISCREPANCIA" | "PENDIENTE_CALCULO";
-  estado_declaracion: "CALCULADO" | "DECLARADO" | "CON_NPS" | "PAGADO";
+  estado_declaracion: "CALCULADO" | "DECLARADO" | "CON_NPS" | "COMPROBANTE_ENVIADO" | "PAGADO";
   numero_orden_dj?: string;
   nps?: string;
   fecha_limite_pago?: string;
   constancia_url?: string;
+  constancia_nombre?: string;
+  comprobante_pago_archivo?: string;
+  comprobante_pago_nombre?: string;
+  comprobante_pago_url?: string;
+  comprobante_pago_fecha?: string;
+  numero_operacion_pago?: string;
+  monto_pagado?: number;
+  banco_pago?: string;
+  pago_observacion?: string;
+  pago_registrado_fecha?: string;
   notificado_cliente: boolean;
   created_at?: string;
   updated_at?: string;
@@ -1394,5 +1768,34 @@ export interface PlamePeriodo {
   created_at?: string;
   updated_at?: string;
 }
+
+export interface AnioFiscal {
+  id: number;
+  anio: number;
+  descripcion?: string;
+  es_actual: boolean;
+  activo: boolean;
+  total_periodos?: number | string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PeriodoFiscal {
+  id: number;
+  anio_id?: number;
+  anio: number;
+  mes: number;
+  codigo: string; // e.g. "2026-08"
+  nombre: string; // e.g. "Agosto 2026"
+  estado: "ABIERTO" | "CERRADO";
+  es_actual: boolean;
+  fecha_inicio?: string;
+  fecha_fin?: string;
+  activo: boolean;
+  anio_descripcion?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 
 

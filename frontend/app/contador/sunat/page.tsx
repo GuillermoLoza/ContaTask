@@ -208,12 +208,15 @@ export default function ContadorSunatPage() {
             size="sm"
             variant="outline"
             onClick={() => {
-              if (clientes.length > 0) abrirModalSunat(clientes[0]);
+              const cli = filtroBuzonClienteId !== "TODOS"
+                ? clientes.find(c => c.id === Number(filtroBuzonClienteId)) || clientes[0]
+                : clientes[0];
+              if (cli) abrirModalSunat(cli);
             }}
             className="text-xs h-9 gap-1.5 cursor-pointer shadow-xs"
           >
             <KeyRound className="h-3.5 w-3.5" />
-            Configurar Clave SOL
+            Credenciales SOL & API
           </Button>
         </div>
       </div>
@@ -550,6 +553,7 @@ export default function ContadorSunatPage() {
                     <th className="p-3">RUC</th>
                     <th className="p-3">Usuario SOL</th>
                     <th className="p-3 text-center">Clave SOL</th>
+                    <th className="p-3 text-center">API Web SIRE</th>
                     <th className="p-3 text-center">Conectividad SUNAT</th>
                     <th className="p-3">Vigencia del Token</th>
                     <th className="p-3 text-right">Acciones Rápidas</th>
@@ -579,6 +583,22 @@ export default function ContadorSunatPage() {
                           ) : (
                             <Badge variant="secondary" className="text-[10px] text-slate-400">
                               No asignada
+                            </Badge>
+                          )}
+                        </td>
+                        <td className="p-3 text-center">
+                          {cli.sunat_client_id ? (
+                            <div className="flex flex-col items-center gap-0.5">
+                              <Badge variant="outline" className="text-[10px] text-blue-700 dark:text-blue-300 border-blue-300 bg-blue-50 dark:bg-blue-950/40">
+                                ✓ Client ID
+                              </Badge>
+                              {cli.tiene_sunat_client_secret && (
+                                <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-mono">Secret activo</span>
+                              )}
+                            </div>
+                          ) : (
+                            <Badge variant="secondary" className="text-[10px] text-slate-400">
+                              Sin API REST
                             </Badge>
                           )}
                         </td>
@@ -648,14 +668,15 @@ export default function ContadorSunatPage() {
                               <span>Validar Token</span>
                             </Button>
 
-                            {/* Configurar Clave SOL */}
+                            {/* Configurar Clave SOL y API SUNAT */}
                             <Button
                               size="sm"
                               onClick={() => abrirModalSunat(cli)}
                               className="h-7 px-2.5 text-xs bg-slate-800 hover:bg-slate-900 text-white gap-1 cursor-pointer"
+                              title={`Configurar credenciales SOL y API SUNAT para ${cli.razon_social}`}
                             >
                               <KeyRound className="h-3 w-3" />
-                              <span>Clave SOL</span>
+                              <span>SOL / API</span>
                             </Button>
                           </div>
                         </td>

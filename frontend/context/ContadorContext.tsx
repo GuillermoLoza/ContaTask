@@ -23,7 +23,8 @@ import {
   BuzonSolMensaje,
   BuzonSolStats,
   CronogramaClienteItem,
-  CronogramaOficial
+  CronogramaOficial,
+  PeriodoFiscal
 } from "@/lib/api";
 import { CODIGOS_PAIS, parseTelefonoCelular } from "@/lib/constants";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +43,9 @@ interface ContadorContextType {
   cronogramaCargando: boolean;
   periodoFiscalActivo: string;
   setPeriodoFiscalActivo: (periodo: string) => void;
+  periodosFiscales: PeriodoFiscal[];
+  cargarPeriodosFiscales: () => Promise<void>;
+  establecerPeriodoActual: (id: number) => Promise<any>;
   refrescarCronograma: (periodo?: string) => Promise<void>;
   cambiarPeriodoFiscal: (nuevoPeriodo: string) => Promise<void>;
   sincronizarCronogramaConPortal: (periodo?: string) => Promise<any>;
@@ -311,6 +315,10 @@ interface ContadorContextType {
   // Perfil del Contador
   actualizarPerfilUsuario: (datos: Partial<Usuario>) => Promise<Usuario>;
   recargarPerfil: () => Promise<Usuario | void>;
+
+  // Estado de conexión backend
+  backendOffline: boolean;
+  reintentarConexion: () => Promise<void>;
 }
 
 const ContadorContext = createContext<ContadorContextType | undefined>(undefined);
@@ -319,6 +327,7 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<Usuario | null>(null);
   const [loading, setLoading] = useState(true);
+  const [backendOffline, setBackendOffline] = useState(false);
 
   // Datos principales
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -394,7 +403,7 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
   const [linkMethod, setLinkMethod] = useState<"QR" | "PHONE">("QR");
   const [configModalOpen, setConfigModalOpen] = useState<boolean>(false);
   const [senderCodigoPais, setSenderCodigoPais] = useState<string>("+51");
-  const [senderPhoneNumber, setSenderPhoneNumber] = useState<string>("920843098");
+  const [senderPhoneNumber, setSenderPhoneNumber] = useState<string>("");
   const [senderPushname, setSenderPushname] = useState<string>("");
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [configSuccessMsg, setConfigSuccessMsg] = useState<string | null>(null);
@@ -467,11 +476,23 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
   const [sunatResult, setSunatResult] = useState<SunatValidacionResult | null>(null);
   const [sunatError, setSunatError] = useState<string | null>(null);
 
-  // Cronograma SUNAT Automatizado
+  // Cronograma SUNAT Automatizado y Periodos Fiscales Maestros
   const [periodoFiscalActivo, setPeriodoFiscalActivo] = useState<string>("2026-08");
+  const [periodosFiscales, setPeriodosFiscales] = useState<PeriodoFiscal[]>([]);
   const [cronogramaSunat, setCronogramaSunat] = useState<CronogramaItem[]>([]);
   const [cronogramaOficial, setCronogramaOficial] = useState<CronogramaOficial | null>(null);
   const [cronogramaCargando, setCronogramaCargando] = useState<boolean>(false);
+
+  const cargarPeriodosFiscales = async () => {
+    try {
+      const res = await api.getPeriodosFiscales();
+      if (res?.periodos) {
+        setPeriodosFiscales(res.periodos);
+      }
+    } catch (err) {
+      console.warn("Aviso al recargar periodos fiscales:", err);
+    }
+  };
 
   const cargarCronograma = async (periodoParam?: string) => {
     const periodo = periodoParam || periodoFiscalActivo;
@@ -492,6 +513,23 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
   const cambiarPeriodoFiscal = async (nuevoPeriodo: string) => {
     setPeriodoFiscalActivo(nuevoPeriodo);
     await cargarCronograma(nuevoPeriodo);
+  };
+
+  const establecerPeriodoActual = async (id: number) => {
+    try {
+      const res = await api.setPeriodoActual(id);
+      if (res && res.periodo) {
+        setPeriodoFiscalActivo(res.periodo.codigo);
+        await Promise.all([
+          cargarCronograma(res.periodo.codigo),
+          cargarPeriodosFiscales()
+        ]);
+      }
+      return res;
+    } catch (err) {
+      console.error("Error al fijar periodo actual maestro:", err);
+      throw err;
+    }
   };
 
   const refrescarCronograma = async (periodo?: string) => {
@@ -530,57 +568,76 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
   // Escuchar eventos en tiempo real vía Server-Sent Events (SSE)
   useEffect(() => {
     let eventSource: EventSource | null = null;
-    try {
-      const streamUrl = api.getWhatsAppStreamUrl();
-      eventSource = new EventSource(streamUrl);
+    let reconnectTimer: any = null;
+    let isCancelled = false;
 
-      eventSource.onopen = () => {
-        setRealtimeActive(true);
-      };
+    const connectSSE = () => {
+      if (isCancelled) return;
+      try {
+        const streamUrl = api.getWhatsAppStreamUrl();
+        eventSource = new EventSource(streamUrl);
 
-      eventSource.onmessage = (event) => {
-        try {
-          if (!event.data) return;
-          const data = JSON.parse(event.data);
+        eventSource.onopen = () => {
+          setRealtimeActive(true);
+        };
 
-          if (data?.type === "chat_message" && data.message) {
-            // Disparar evento global para componentes de Chat en vivo
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(new CustomEvent("whatsapp:new_message", { detail: data.message }));
+        eventSource.onmessage = (event) => {
+          try {
+            if (!event.data) return;
+            const data = JSON.parse(event.data);
+
+            if (data?.type === "chat_message" && data.message) {
+              // Disparar evento global para componentes de Chat en vivo
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("whatsapp:new_message", { detail: data.message }));
+              }
+              return;
             }
-            return;
+
+            const statusData = data?.type === "status" ? data.data : data;
+
+            if (statusData && statusData.status) {
+              setWhatsappStatus(statusData);
+              if (typeof statusData.qrRemainingSeconds === "number" && statusData.qrRemainingSeconds > 0) {
+                setCountdown(statusData.qrRemainingSeconds);
+              }
+              if (typeof statusData.pairingCodeRemainingSeconds === "number") {
+                setPairingCountdown(statusData.pairingCodeRemainingSeconds);
+              }
+              if (statusData.configuredPhoneNumber) {
+                setSenderPhoneNumber(statusData.configuredPhoneNumber.replace(/^51/, ""));
+              }
+              if (statusData.configuredPushname) {
+                setSenderPushname(statusData.configuredPushname);
+              }
+            }
+          } catch {
+            // Ignorar pings
           }
+        };
 
-          const statusData = data?.type === "status" ? data.data : data;
-
-          if (statusData && statusData.status) {
-            setWhatsappStatus(statusData);
-            if (typeof statusData.qrRemainingSeconds === "number" && statusData.qrRemainingSeconds > 0) {
-              setCountdown(statusData.qrRemainingSeconds);
-            }
-            if (typeof statusData.pairingCodeRemainingSeconds === "number") {
-              setPairingCountdown(statusData.pairingCodeRemainingSeconds);
-            }
-            if (statusData.configuredPhoneNumber) {
-              setSenderPhoneNumber(statusData.configuredPhoneNumber.replace(/^51/, ""));
-            }
-            if (statusData.configuredPushname) {
-              setSenderPushname(statusData.configuredPushname);
-            }
+        eventSource.onerror = () => {
+          setRealtimeActive(false);
+          // Cerrar la conexión para evitar que el navegador reconecte descontroladamente
+          if (eventSource) {
+            eventSource.close();
+            eventSource = null;
           }
-        } catch {
-          // Ignorar pings
-        }
-      };
+          // Reintentar de forma controlada cada 15s si la app sigue activa
+          if (!isCancelled) {
+            reconnectTimer = setTimeout(connectSSE, 15000);
+          }
+        };
+      } catch (err) {
+        console.warn("No se pudo iniciar el canal SSE de WhatsApp:", err);
+      }
+    };
 
-      eventSource.onerror = () => {
-        setRealtimeActive(false);
-      };
-    } catch (err) {
-      console.warn("No se pudo iniciar el canal SSE de WhatsApp:", err);
-    }
+    connectSSE();
 
     return () => {
+      isCancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (eventSource) eventSource.close();
     };
   }, []);
@@ -628,20 +685,67 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const reintentarConexion = async () => {
+    await loadAllData();
+  };
+
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [cliData, trxData, notifData, resData] = await Promise.all([
+      const results = await Promise.allSettled([
         api.getClientes(),
         api.getTransacciones(),
         api.getNotificacionesAudit(),
         api.getNotificacionesResumen(),
-        cargarWhatsAppStatus()
       ]);
-      setClientes(cliData.clientes || []);
-      setTransacciones(trxData.transacciones || []);
-      setNotificaciones(notifData.notificaciones || []);
-      setNotifResumen(resData.resumen || null);
+
+      const [cliRes, trxRes, notifRes, resRes] = results;
+      let anySuccess = false;
+
+      if (cliRes.status === "fulfilled" && cliRes.value?.clientes) {
+        setClientes(cliRes.value.clientes);
+        anySuccess = true;
+      }
+      if (trxRes.status === "fulfilled" && trxRes.value?.transacciones) {
+        setTransacciones(trxRes.value.transacciones);
+        anySuccess = true;
+      }
+      if (notifRes.status === "fulfilled" && notifRes.value?.notificaciones) {
+        setNotificaciones(notifRes.value.notificaciones);
+        anySuccess = true;
+      }
+      if (resRes.status === "fulfilled" && resRes.value?.resumen) {
+        setNotifResumen(resRes.value.resumen);
+        anySuccess = true;
+      }
+
+      setBackendOffline(!anySuccess);
+
+      // Si el servidor backend está fuera de línea, detener la carga para evitar bucles o llamadas fallidas en cascada
+      if (!anySuccess) {
+        setLoading(false);
+        return;
+      }
+
+      // Cargar periodo fiscal maestro actual y lista de periodos
+      try {
+        const [pActRes, pListRes] = await Promise.all([
+          api.getPeriodoActual(),
+          api.getPeriodosFiscales()
+        ]);
+        if (pActRes?.periodo?.codigo) {
+          setPeriodoFiscalActivo(pActRes.periodo.codigo);
+        }
+        if (pListRes?.periodos) {
+          setPeriodosFiscales(pListRes.periodos);
+        }
+      } catch (pErr) {
+        console.warn("Aviso al consultar datos maestros de periodos:", pErr);
+      }
+
+      await cargarWhatsAppStatus().catch((err: any) => {
+        console.warn("Aviso al consultar estado de WhatsApp:", err?.message);
+      });
 
       try {
         const [tplRes, smtpRes] = await Promise.all([
@@ -659,16 +763,17 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
           setSmtpFrom(smtpRes.config.from);
           setSmtpSecure(smtpRes.config.secure || false);
         }
-      } catch (mailErr) {
-        console.warn("No se pudo cargar configuración inicial de correos:", mailErr);
+      } catch (mailErr: any) {
+        console.warn("Aviso: Configuración inicial de correos pendiente:", mailErr?.message);
       }
 
-      await cargarCorreosRecibidos();
-      await cargarBuzonSol();
-      await cargarCronograma();
-      await recargarPerfil();
-    } catch (err) {
-      console.error("Error al cargar datos del contador:", err);
+      await cargarCorreosRecibidos().catch(() => { });
+      await cargarBuzonSol().catch(() => { });
+      await cargarCronograma().catch(() => { });
+      await recargarPerfil().catch(() => { });
+    } catch (err: any) {
+      console.warn("Aviso al sincronizar datos iniciales del contador:", err?.message || err);
+      setBackendOffline(true);
     } finally {
       setLoading(false);
     }
@@ -1399,6 +1504,14 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
       if (res) {
         setUsuarioSol(res.usuario_sol || "");
         setSunatClientId(res.sunat_client_id || "");
+        setClienteParaSunat((prev) => prev ? {
+          ...prev,
+          usuario_sol: res.usuario_sol || prev.usuario_sol,
+          sunat_client_id: res.sunat_client_id || prev.sunat_client_id,
+          tiene_clave_sol: res.tiene_clave_sol ?? prev.tiene_clave_sol,
+          tiene_sunat_client_secret: res.tiene_sunat_client_secret ?? prev.tiene_sunat_client_secret,
+          sunat_estado_conexion: res.sunat_estado_conexion || prev.sunat_estado_conexion
+        } : prev);
       }
     } catch (err) {
       console.warn("No se pudieron cargar credenciales previas:", err);
@@ -1412,23 +1525,27 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
     setSunatGuardando(true);
     setSunatError(null);
     try {
-      await api.guardarSunatCredenciales(clienteParaSunat.id, {
-        usuario_sol: usuarioSol,
-        clave_sol: claveSol || undefined,
-        sunat_client_id: sunatClientId || undefined,
-        sunat_client_secret: sunatClientSecret || undefined
+      const res = await api.guardarSunatCredenciales(clienteParaSunat.id, {
+        usuario_sol: usuarioSol.trim(),
+        clave_sol: claveSol ? claveSol.trim() : undefined,
+        sunat_client_id: sunatClientId ? sunatClientId.trim() : undefined,
+        sunat_client_secret: sunatClientSecret ? sunatClientSecret.trim() : undefined
       });
 
       // Recargar clientes para reflejar estado
       const cliData = await api.getClientes();
       setClientes(cliData.clientes || []);
 
-      // Si se especificó clave, validar y generar token automáticamente
-      if (claveSol && claveSol.trim().length >= 4) {
+      if (res?.cliente) {
+        setClienteParaSunat((prev) => prev ? { ...prev, ...res.cliente } : prev);
+      }
+
+      // Si se especificó clave o ya la tenía registrada, validar conexión
+      if ((claveSol && claveSol.trim().length >= 4) || (clienteParaSunat.tiene_clave_sol && usuarioSol)) {
         await handleValidarSunatConexion(clienteParaSunat.id);
       }
     } catch (err: any) {
-      setSunatError(err.message || "Error al guardar credenciales SOL");
+      setSunatError(err.message || "Error al guardar credenciales SOL y API SUNAT");
     } finally {
       setSunatGuardando(false);
     }
@@ -1581,6 +1698,9 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
         cronogramaCargando,
         periodoFiscalActivo,
         setPeriodoFiscalActivo,
+        periodosFiscales,
+        cargarPeriodosFiscales,
+        establecerPeriodoActual,
         refrescarCronograma,
         cambiarPeriodoFiscal,
         sincronizarCronogramaConPortal,
@@ -1821,7 +1941,11 @@ export function ContadorProvider({ children }: { children: React.ReactNode }) {
 
         // Perfil del Contador
         actualizarPerfilUsuario,
-        recargarPerfil
+        recargarPerfil,
+
+        // Estado de conexión backend
+        backendOffline,
+        reintentarConexion
       }}
     >
       {children}

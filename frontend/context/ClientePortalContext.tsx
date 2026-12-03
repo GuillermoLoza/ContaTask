@@ -7,7 +7,8 @@ import {
   getSavedUser,
   Usuario,
   Cliente,
-  Transaccion
+  Transaccion,
+  DeclaracionMensual
 } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 
@@ -16,6 +17,8 @@ interface ClientePortalContextType {
   clienteInfo: Cliente | null;
   clienteInactivo: boolean;
   transacciones: Transaccion[];
+  declaraciones: DeclaracionMensual[];
+  tributosPendientesCount: number;
   loading: boolean;
   pendientesCount: number;
   validadosCount: number;
@@ -24,6 +27,7 @@ interface ClientePortalContextType {
   fechaVencimiento: string;
   activeRuc: string | null;
   loadClienteData: (ruc: string) => Promise<void>;
+  recargarDeclaraciones: () => Promise<void>;
   abrirModalSubida: (trx: Transaccion) => void;
   abrirVisor: (docId: number, nombre: string) => void;
   renderBadgeEstado: (estado: string) => React.ReactNode;
@@ -66,6 +70,7 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
   const [clienteInfo, setClienteInfo] = useState<Cliente | null>(null);
   const [clienteInactivo, setClienteInactivo] = useState<boolean>(false);
   const [transacciones, setTransacciones] = useState<Transaccion[]>([]);
+  const [declaraciones, setDeclaraciones] = useState<DeclaracionMensual[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Estados de Subida de Archivos
@@ -125,8 +130,12 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
         return;
       }
 
-      const trxRes = await api.getTransacciones({ ruc });
+      const [trxRes, declRes] = await Promise.all([
+        api.getTransacciones({ ruc }),
+        api.getDeclaracionesCliente(ruc).catch(() => ({ declaraciones: [] as DeclaracionMensual[] }))
+      ]);
       setTransacciones(trxRes.transacciones || []);
+      setDeclaraciones(declRes.declaraciones || []);
 
       // Obtener vencimiento dinámico oficial SUNAT para el RUC
       try {
@@ -235,8 +244,23 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
     }
   };
 
+  const recargarDeclaraciones = async () => {
+    const rucTarget = clienteInfo?.ruc || activeRuc;
+    if (!rucTarget) return;
+    try {
+      const declRes = await api.getDeclaracionesCliente(rucTarget);
+      setDeclaraciones(declRes.declaraciones || []);
+    } catch (err) {
+      console.error("Error recargando declaraciones tributarias:", err);
+    }
+  };
+
   const pendientesCount = transacciones.filter(
     (t) => t.estado_sustento === "INFORMACION_INCOMPLETA" || t.estado_sustento === "RECHAZADO"
+  ).length;
+
+  const tributosPendientesCount = declaraciones.filter(
+    (d) => d.estado_declaracion === "CON_NPS" || d.estado_declaracion === "DECLARADO"
   ).length;
 
   const validadosCount = transacciones.filter((t) => t.estado_sustento === "VALIDADO").length;
@@ -252,6 +276,8 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
         clienteInfo,
         clienteInactivo,
         transacciones,
+        declaraciones,
+        tributosPendientesCount,
         loading,
         pendientesCount,
         validadosCount,
@@ -260,6 +286,7 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
         fechaVencimiento,
         activeRuc,
         loadClienteData,
+        recargarDeclaraciones,
         abrirModalSubida,
         abrirVisor,
         renderBadgeEstado,

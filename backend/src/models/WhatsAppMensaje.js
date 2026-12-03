@@ -63,8 +63,9 @@ export class WhatsAppMensaje {
       timestamp: timestamp || new Date()
     };
 
-    const [id] = await db('whatsapp_mensajes').insert(payload);
-    return this.findById(id || payload.id);
+    const [result] = await db('whatsapp_mensajes').insert(payload).returning('id');
+    const insertedId = typeof result === 'object' && result !== null ? result.id : result;
+    return this.findById(insertedId || payload.id);
   }
 
   /**

@@ -25,7 +25,8 @@ import {
   Download,
   ShieldAlert,
   ArrowLeft,
-  FolderUp
+  FolderUp,
+  CreditCard
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +61,7 @@ export function ClientSidebarLayout({ children }: ClientSidebarLayoutProps) {
     clienteInactivo,
     loading,
     pendientesCount,
+    tributosPendientesCount,
     uploadModalOpen,
     setUploadModalOpen,
     selectedTrx,
@@ -121,6 +123,15 @@ export function ClientSidebarLayout({ children }: ClientSidebarLayoutProps) {
       active: pathname.startsWith("/portal-cliente/pendientes"),
       badge: pendientesCount > 0 ? `${pendientesCount}` : undefined,
       badgeColor: "bg-red-500 text-white",
+    },
+    {
+      id: "tributos",
+      label: "Tributos y Pagos NPS",
+      icon: CreditCard,
+      href: `/portal-cliente/tributos${querySuffix}`,
+      active: pathname.startsWith("/portal-cliente/tributos"),
+      badge: tributosPendientesCount > 0 ? `${tributosPendientesCount}` : undefined,
+      badgeColor: "bg-amber-500 text-white",
     },
     {
       id: "cronograma",

@@ -4,18 +4,35 @@ import { config } from './env.js';
 /**
  * Configuración de Knex exclusivamente para PostgreSQL
  */
+function resolveSslConfig() {
+  if (process.env.DB_SSL === 'true') {
+    return { rejectUnauthorized: false };
+  }
+  if (process.env.DB_SSL === 'false') {
+    return false;
+  }
+  if (config.db.connectionString) {
+    return { rejectUnauthorized: false };
+  }
+  const host = (config.db.host || '').toLowerCase();
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  return isLocalHost ? false : { rejectUnauthorized: false };
+}
+
 function createKnexInstance() {
+  const ssl = resolveSslConfig();
   const connection = config.db.connectionString
     ? {
         connectionString: config.db.connectionString,
-        ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false }
+        ssl
       }
     : {
         host: config.db.host,
         port: config.db.port,
         user: config.db.user,
         password: config.db.password,
-        database: config.db.database
+        database: config.db.database,
+        ssl
       };
 
   return knex({
@@ -435,6 +452,98 @@ export async function initDatabase() {
       table.timestamp('sincronizado_at').defaultTo(db.fn.now());
       table.unique(['periodo', 'digito_grupo']);
     });
+  }
+
+  // 17. Tabla: anios_fiscales (Datos maestros de ejercicios fiscales)
+  if (!(await db.schema.hasTable('anios_fiscales'))) {
+    await db.schema.createTable('anios_fiscales', (table) => {
+      table.increments('id').primary();
+      table.integer('anio').notNullable().unique();
+      table.string('descripcion', 255).nullable();
+      table.boolean('es_actual').defaultTo(false);
+      table.boolean('activo').defaultTo(true);
+      table.timestamp('created_at').defaultTo(db.fn.now());
+      table.timestamp('updated_at').defaultTo(db.fn.now());
+    });
+  }
+
+  // 18. Tabla: periodos_fiscales (Datos maestros de periodos mensuales por año)
+  if (!(await db.schema.hasTable('periodos_fiscales'))) {
+    await db.schema.createTable('periodos_fiscales', (table) => {
+      table.increments('id').primary();
+      table.integer('anio_id').unsigned().references('id').inTable('anios_fiscales').onDelete('CASCADE').nullable();
+      table.integer('anio').notNullable().index();
+      table.integer('mes').notNullable();
+      table.string('codigo', 10).notNullable().unique(); // ej. '2026-08'
+      table.string('nombre', 100).notNullable(); // ej. 'Agosto 2026'
+      table.string('estado', 20).defaultTo('ABIERTO'); // 'ABIERTO' | 'CERRADO'
+      table.boolean('es_actual').defaultTo(false).index();
+      table.date('fecha_inicio').nullable();
+      table.date('fecha_fin').nullable();
+      table.boolean('activo').defaultTo(true);
+      table.timestamp('created_at').defaultTo(db.fn.now());
+      table.timestamp('updated_at').defaultTo(db.fn.now());
+    });
+  }
+
+  // Seed inicial de Años y Periodos Fiscales si están vacíos
+  try {
+    const aniosCount = await db('anios_fiscales').count('* as total').first();
+    if (parseInt(aniosCount?.total || '0', 10) === 0) {
+      await db('anios_fiscales').insert([
+        { anio: 2024, descripcion: 'Ejercicio Fiscal 2024', es_actual: false, activo: true },
+        { anio: 2025, descripcion: 'Ejercicio Fiscal 2025', es_actual: false, activo: true },
+        { anio: 2026, descripcion: 'Ejercicio Fiscal 2026', es_actual: true, activo: true },
+        { anio: 2027, descripcion: 'Ejercicio Fiscal 2027', es_actual: false, activo: true }
+      ]);
+    }
+
+    const periodosCount = await db('periodos_fiscales').count('* as total').first();
+    if (parseInt(periodosCount?.total || '0', 10) === 0) {
+      const aniosRows = await db('anios_fiscales').select('id', 'anio');
+      const anioMap = {};
+      aniosRows.forEach(a => { anioMap[a.anio] = a.id; });
+
+      const mesesNombres = [
+        'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+        'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre'
+      ];
+
+      const periodosToInsert = [];
+      const aniosToSeed = [2025, 2026];
+
+      for (const yr of aniosToSeed) {
+        for (let m = 1; m <= 12; m++) {
+          const mm = String(m).padStart(2, '0');
+          const codigo = `${yr}-${mm}`;
+          const nombre = `${mesesNombres[m - 1]} ${yr}`;
+          const esActual = (codigo === '2026-08');
+          const estado = (yr === 2025 || (yr === 2026 && m < 8)) ? 'CERRADO' : 'ABIERTO';
+          const lastDay = new Date(yr, m, 0).getDate();
+          const fecha_inicio = `${yr}-${mm}-01`;
+          const fecha_fin = `${yr}-${mm}-${String(lastDay).padStart(2, '0')}`;
+
+          periodosToInsert.push({
+            anio_id: anioMap[yr] || null,
+            anio: yr,
+            mes: m,
+            codigo,
+            nombre,
+            estado,
+            es_actual: esActual,
+            fecha_inicio,
+            fecha_fin,
+            activo: true
+          });
+        }
+      }
+
+      if (periodosToInsert.length > 0) {
+        await db('periodos_fiscales').insert(periodosToInsert);
+      }
+    }
+  } catch (seedErr) {
+    console.warn('Aviso en seed de datos maestros de periodos:', seedErr.message);
   }
 
   return db;

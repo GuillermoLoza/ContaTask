@@ -49,7 +49,7 @@ export default function ContadorClientesPage() {
 
   // Estados de filtrado local
   const [searchTerm, setSearchTerm] = useState("");
-  const [filterEstado, setFilterEstado] = useState<"TODOS" | "ACTIVOS" | "INACTIVOS">("TODOS");
+  const [filterEstado, setFilterEstado] = useState<"TODOS" | "ACTIVOS" | "INACTIVOS">("ACTIVOS");
 
   // Modal de confirmación para activar / desactivar
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
@@ -212,35 +212,37 @@ export default function ContadorClientesPage() {
                         {cli.regimen_tributario}
                       </td>
                       <td className="p-3 text-center">
-                        {cli.sunat_estado_conexion === "CONECTADO" ? (
-                          <Badge
-                            variant="success"
-                            className="text-[10px] gap-1 cursor-pointer"
-                            onClick={() => abrirModalEditarCliente(cli, "SUNAT")}
-                            title="Conexión SOL activa. Clic para ver o editar credenciales."
-                          >
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            Conectado
-                          </Badge>
-                        ) : cli.usuario_sol ? (
-                          <Badge
-                            variant="warning"
-                            className="text-[10px] cursor-pointer"
-                            onClick={() => abrirModalEditarCliente(cli, "SUNAT")}
-                            title="Credenciales registradas. Clic para validar o editar."
-                          >
-                            Pendiente
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] text-slate-400 cursor-pointer"
-                            onClick={() => abrirModalEditarCliente(cli, "SUNAT")}
-                            title="Clic para registrar Usuario y Clave SOL"
-                          >
-                            Sin Clave SOL
-                          </Badge>
-                        )}
+                        <div className="flex flex-col items-center gap-1">
+                          {cli.sunat_estado_conexion === "CONECTADO" ? (
+                            <Badge
+                              variant="success"
+                              className="text-[10px] gap-1 cursor-pointer"
+                              onClick={() => abrirModalSunat(cli)}
+                              title="Conexión SOL activa. Clic para gestionar credenciales."
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                              Conectado
+                            </Badge>
+                          ) : cli.usuario_sol ? (
+                            <Badge
+                              variant="warning"
+                              className="text-[10px] cursor-pointer"
+                              onClick={() => abrirModalSunat(cli)}
+                              title="Usuario SOL registrado. Clic para validar o editar."
+                            >
+                              Pendiente
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="secondary"
+                              className="text-[10px] text-slate-400 cursor-pointer"
+                              onClick={() => abrirModalSunat(cli)}
+                              title="Clic para registrar Usuario y Clave SOL"
+                            >
+                              Sin Clave SOL
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3">
                         <div>{cli.contacto_nombre}</div>
@@ -262,43 +264,20 @@ export default function ContadorClientesPage() {
                           </Badge>
                         )}
                       </td>
-                      {/*<td className="p-3 text-center">
-                        {pendientes > 0 ? (
-                          <Badge variant="warning" className="text-[10px] font-semibold">
-                            {pendientes} pendientes
-                          </Badge>
-                        ) : (
-                          <Badge variant="success" className="text-[10px] font-semibold">
-                            Al día
-                          </Badge>
-                        )}
-                      </td>*/}
                       <td className="p-3 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() => abrirModalEditarCliente(cli, "DATOS")}
                             className="h-7 px-2 text-xs border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 gap-1 cursor-pointer"
-                            title="Editar"
+                            title="Editar Datos Generales"
                           >
                             <Pencil className="h-3 w-3 text-blue-600" />
                           </Button>
 
-                          {/* Configurar Clave SOL */}
-                          {/*<Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => abrirModalEditarCliente(cli, "SUNAT")}
-                            className="h-7 px-2 text-xs border-blue-200 dark:border-blue-900 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 gap-1 cursor-pointer"
-                            title="Gestionar Clave SOL, Token y Conexión"
-                          >
-                            <KeyRound className="h-3 w-3" />
-                            <span>SOL</span>
-                          </Button>*/}
-
                           {/* Autologin Directo */}
-
                           <Button
                             variant="ghost"
                             size="sm"

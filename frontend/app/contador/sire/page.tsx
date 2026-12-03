@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   FileText,
   Calculator,
@@ -35,7 +35,11 @@ import {
   Save,
   Key,
   Server,
-  Copy
+  Copy,
+  FileCheck2,
+  Search,
+  Terminal,
+  Layers
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -43,21 +47,55 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useContador } from "@/context/ContadorContext";
+import { PasosFinalesTributacion } from "@/components/sire/PasosFinalesTributacion";
 import {
   api,
   SirePropuesta,
   SireComprobante,
   SireMetricas,
-  DeclaracionMensual
+  DeclaracionMensual,
+  PeriodoFiscal
 } from "@/lib/api";
 
 export default function ContadorSirePage() {
-  const { clientes, loadAllData } = useContador();
+  const { clientes, periodoFiscalActivo, periodosFiscales, loadAllData } = useContador();
 
-  // Estados de Selección
+  // Estados de Selección y Flujo TO-BE (6 Pasos del Proceso de Tributación 1)
   const [selectedClienteId, setSelectedClienteId] = useState<number | null>(null);
-  const [selectedPeriodo, setSelectedPeriodo] = useState<string>("2026-08");
-  const [activeTab, setActiveTab] = useState<"sire" | "liquidacion">("sire");
+  const [selectedPeriodo, setSelectedPeriodo] = useState<string>(periodoFiscalActivo || "2026-08");
+  const [periodosLocales, setPeriodosLocales] = useState<PeriodoFiscal[]>([]);
+  const [periodoSeleccionadoManualmente, setPeriodoSeleccionadoManualmente] = useState<boolean>(false);
+  const [pasoActual, setPasoActual] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [mostrarConsolaApi, setMostrarConsolaApi] = useState<boolean>(false);
+  const [estadoRce, setEstadoRce] = useState<string | null>(null);
+  const [estadoRvie, setEstadoRvie] = useState<string | null>(null);
+  const [vencimientoInfo, setVencimientoInfo] = useState<{
+    ultimoDigito: string;
+    vencimiento?: string;
+    vencimientoFormateado?: string;
+  } | null>(null);
+
+  // Estados API Directa SUNAT SIRE (Compras RCE / Ventas RVIE)
+  const [apiDirectaTipo, setApiDirectaTipo] = useState<"RCE" | "RVIE">("RCE");
+  const [apiActionLoading, setApiActionLoading] = useState<string | null>(null);
+  const [apiDirectaResult, setApiDirectaResult] = useState<any | null>(null);
+  const [apiTicketConsulta, setApiTicketConsulta] = useState<string>("");
+  const [apiTicketResult, setApiTicketResult] = useState<any | null>(null);
+  const [apiPropuestaComps, setApiPropuestaComps] = useState<any[]>([]);
+  const [apiPropuestaLoading, setApiPropuestaLoading] = useState<boolean>(false);
+  const [reemplazoModo, setReemplazoModo] = useState<"sistema" | "archivo">("sistema");
+  const [reemplazoArchivoNombre, setReemplazoArchivoNombre] = useState<string>("");
+
+  // Estados Liquidación, Comparación SUNAT, Constancia y Registro de Pago
+  const [sunatIgvInput, setSunatIgvInput] = useState<string>("");
+  const [sunatRentaInput, setSunatRentaInput] = useState<string>("");
+  const [coeficienteInput, setCoeficienteInput] = useState<string>("");
+  const [comparandoLoading, setComparandoLoading] = useState<boolean>(false);
+  const [npsManualInput, setNpsManualInput] = useState<string>("");
+  const [ordenDjInput, setOrdenDjInput] = useState<string>("");
+  const [notificandoCliente, setNotificandoCliente] = useState<boolean>(false);
+  const [observacionPago, setObservacionPago] = useState<string>("");
+  const [registrandoPago, setRegistrandoPago] = useState<boolean>(false);
 
   // Estados SIRE (RCE Compras / RVIE Ventas)
   const [sireTipo, setSireTipo] = useState<"RCE" | "RVIE">("RCE");
@@ -71,6 +109,7 @@ export default function ContadorSirePage() {
   const [sireTestingApi, setSireTestingApi] = useState<boolean>(false);
   const [modalSireApiOpen, setModalSireApiOpen] = useState<boolean>(false);
   const [sireApiTestResult, setSireApiTestResult] = useState<any | null>(null);
+  const [sireRawApiPayload, setSireRawApiPayload] = useState<any | null>(null);
 
   // Estados para Modal de Diagnóstico y Edición Rápida de Credenciales
   const [formClientId, setFormClientId] = useState("");
@@ -111,23 +150,102 @@ export default function ContadorSirePage() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const clienteSeleccionado = clientes.find((c) => c.id === selectedClienteId) || clientes[0];
+  const clientesActivos = useMemo(() => {
+    return clientes.filter((c) => c.activo !== false && (c.activo as any) !== 0);
+  }, [clientes]);
+
+  const clienteSeleccionado = clientesActivos.find((c) => c.id === selectedClienteId) || clientesActivos[0];
 
   useEffect(() => {
-    if (clientes.length > 0 && !selectedClienteId) {
-      setSelectedClienteId(clientes[0].id);
+    if (clientesActivos.length > 0) {
+      if (!selectedClienteId || !clientesActivos.some((c) => c.id === selectedClienteId)) {
+        setSelectedClienteId(clientesActivos[0].id);
+      }
+    } else if (selectedClienteId !== null) {
+      setSelectedClienteId(null);
     }
-  }, [clientes, selectedClienteId]);
+  }, [clientesActivos, selectedClienteId]);
+
+  // Cargar periodos fiscales desde datos maestros de la base de datos
+  useEffect(() => {
+    let isMounted = true;
+    api.getPeriodosFiscales()
+      .then((res) => {
+        if (isMounted && res?.periodos && res.periodos.length > 0) {
+          setPeriodosLocales(res.periodos);
+        }
+      })
+      .catch((err) => {
+        console.warn("Aviso al consultar periodos fiscales en SIRE:", err);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const listaPeriodos = useMemo(() => {
+    return periodosLocales.length > 0 ? periodosLocales : periodosFiscales;
+  }, [periodosLocales, periodosFiscales]);
+
+  // Sincronizar selectedPeriodo con el periodo activo de la base de datos
+  useEffect(() => {
+    if (periodoSeleccionadoManualmente) return;
+
+    if (periodoFiscalActivo) {
+      setSelectedPeriodo(periodoFiscalActivo);
+    } else if (listaPeriodos.length > 0) {
+      const actual = listaPeriodos.find((p) => p.es_actual) || listaPeriodos[0];
+      setSelectedPeriodo(actual.codigo);
+    }
+  }, [periodoFiscalActivo, listaPeriodos, periodoSeleccionadoManualmente]);
+
+  // Agrupar dinámicamente los periodos de la BD por año para el desplegable
+  const periodosPorAnio = useMemo(() => {
+    if (listaPeriodos.length === 0) return [];
+
+    const grupos: Record<number, PeriodoFiscal[]> = {};
+    for (const p of listaPeriodos) {
+      if (!grupos[p.anio]) grupos[p.anio] = [];
+      grupos[p.anio].push(p);
+    }
+
+    const aniosDesc = Object.keys(grupos)
+      .map(Number)
+      .sort((a, b) => b - a);
+
+    return aniosDesc.map((anio) => ({
+      anio,
+      periodos: grupos[anio].sort((a, b) => b.mes - a.mes)
+    }));
+  }, [listaPeriodos]);
 
   useEffect(() => {
     if (!clienteSeleccionado) return;
+    cargarSire();
+    cargarEstadosAmbosLibros();
+    cargarLiquidacion();
+    cargarVencimientoCliente();
+  }, [clienteSeleccionado, selectedPeriodo, sireTipo]);
 
-    if (activeTab === "sire") {
-      cargarSire();
-    } else if (activeTab === "liquidacion") {
-      cargarLiquidacion();
+  useEffect(() => {
+    setApiDirectaTipo(sireTipo);
+  }, [sireTipo]);
+
+  useEffect(() => {
+    if (declaracion) {
+      setSunatIgvInput(
+        declaracion.calculo_sunat_igv !== undefined && declaracion.calculo_sunat_igv !== null
+          ? String(declaracion.calculo_sunat_igv)
+          : String(declaracion.igv_determinado ?? 0)
+      );
+      setSunatRentaInput(
+        declaracion.calculo_sunat_renta !== undefined && declaracion.calculo_sunat_renta !== null
+          ? String(declaracion.calculo_sunat_renta)
+          : String(declaracion.renta_determinada ?? 0)
+      );
+      setCoeficienteInput(String(declaracion.coeficiente_renta ?? 0.01));
     }
-  }, [clienteSeleccionado, selectedPeriodo, sireTipo, activeTab]);
+  }, [declaracion]);
 
   // Sincronizar credenciales del cliente seleccionado con el formulario del modal
   useEffect(() => {
@@ -138,6 +256,22 @@ export default function ContadorSirePage() {
       setFormClaveSol(clienteSeleccionado.clave_sol || "");
     }
   }, [clienteSeleccionado, modalSireApiOpen]);
+
+  const formatFechaTabla = (fecha?: string | null): string => {
+    if (!fecha) return "-";
+    const raw = String(fecha).trim();
+    const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+    }
+    if (/^\d{2}\/\d{2}\/\d{4}/.test(raw)) {
+      return raw.slice(0, 10);
+    }
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime())
+      ? raw
+      : parsed.toLocaleDateString("es-PE", { day: "2-digit", month: "2-digit", year: "numeric" });
+  };
 
   const copiarAlPortapapeles = (texto: string, tipo: string) => {
     if (!navigator.clipboard) return;
@@ -180,22 +314,56 @@ export default function ContadorSirePage() {
     }
   };
 
+  const descargarArchivoDesdeBase64 = (archivo: { filename: string; contentType?: string; base64: string }) => {
+    const byteChars = atob(archivo.base64);
+    const byteArray = new Uint8Array(byteChars.length);
+    for (let i = 0; i < byteChars.length; i++) {
+      byteArray[i] = byteChars.charCodeAt(i);
+    }
+    const blob = new Blob([byteArray], { type: archivo.contentType || "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = archivo.filename || "propuesta_sire.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const handleExtraerSire = async (forzar?: boolean) => {
     if (!clienteSeleccionado) return;
     setSireActionLoading(true);
+    setSireRawApiPayload(null);
     try {
       const res = await api.extraerSirePropuesta(clienteSeleccionado.id, selectedPeriodo, sireTipo, {
         ambiente: sireAmbiente,
-        forzarApi: Boolean(forzar)
+        forzarApi: Boolean(forzar),
+        codTipoArchivo: "0",
+        codOrigenEnvio: "2"
       });
-      await cargarSire();
-      if (res?.propuesta?.origen_datos === "API_SUNAT_OFICIAL") {
-        showNotification(`Propuesta SIRE oficial extraída exitosamente de SUNAT (Ticket: ${res.propuesta.ticket_sunat || "OK"}).`);
+      setSireRawApiPayload({
+        endpoint: res.urlConsultada,
+        statusHttp: res.statusHttp || 200,
+        numTicket: res.numTicket,
+        estadoTicket: res.estadoTicket,
+        totalRegistrosApi: res.totalRegistrosApi ?? 0,
+        rawResponse: res.rawResponse
+      });
+      if (res.archivo?.base64) {
+        descargarArchivoDesdeBase64(res.archivo);
+      }
+      await Promise.all([cargarSire(), cargarEstadosAmbosLibros()]);
+      if (res.archivo) {
+        showNotification(`Propuesta SIRE descargada (${res.archivo.filename}, ${res.totalRegistrosApi ?? 0} comprobantes).`);
       } else {
-        showNotification(res?.message || `Propuesta SIRE (${sireTipo === "RCE" ? "Compras" : "Ventas"}) sincronizada exitosamente.`);
+        showNotification(
+          `Ticket SIRE ${res.numTicket || ""} generado (${res.estadoTicket?.desEstado || "En proceso"}). Vuelve a consultar para descargar el archivo.`
+        );
       }
     } catch (err: any) {
-      showNotification(err.message || "Error al sincronizar con SIRE", true);
+      setSireRawApiPayload(err?.payload || { success: false, error: err.message });
+      showNotification(err.message || "Error al consultar la API oficial de SUNAT SIRE", true);
     } finally {
       setSireActionLoading(false);
     }
@@ -306,7 +474,7 @@ export default function ContadorSirePage() {
     try {
       await api.consolidarSirePropuesta(clienteSeleccionado.id, selectedPeriodo, sireTipo);
       showNotification("Propuesta consolidada y aprobada con éxito en estado FINAL_ACEPTADA.");
-      cargarSire();
+      await Promise.all([cargarSire(), cargarEstadosAmbosLibros(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al consolidar propuesta", true);
     }
@@ -328,18 +496,190 @@ export default function ContadorSirePage() {
     }
   };
 
+  const cargarEstadosAmbosLibros = async () => {
+    if (!clienteSeleccionado) return;
+    try {
+      const [rceRes, rvieRes] = await Promise.all([
+        api.getSirePropuesta(clienteSeleccionado.id, selectedPeriodo, "RCE").catch(() => null),
+        api.getSirePropuesta(clienteSeleccionado.id, selectedPeriodo, "RVIE").catch(() => null)
+      ]);
+      setEstadoRce(rceRes?.propuesta?.estado || null);
+      setEstadoRvie(rvieRes?.propuesta?.estado || null);
+    } catch {
+      // ignore
+    }
+  };
+
+  const cargarVencimientoCliente = async () => {
+    if (!clienteSeleccionado?.ruc) return;
+    try {
+      const crono = await api.getVencimientoRuc(clienteSeleccionado.ruc, selectedPeriodo);
+      setVencimientoInfo({
+        ...crono,
+        ultimoDigito: clienteSeleccionado.ruc.slice(-1)
+      });
+    } catch {
+      setVencimientoInfo({
+        ultimoDigito: clienteSeleccionado.ruc.slice(-1),
+        vencimientoFormateado: "Según cronograma oficial SUNAT"
+      });
+    }
+  };
+
+  const handleCompararConSunat = async () => {
+    if (!clienteSeleccionado) return;
+    setComparandoLoading(true);
+    try {
+      const res = await api.compararLiquidacionSunat(clienteSeleccionado.id, selectedPeriodo, {
+        calculoSunatIgv: sunatIgvInput,
+        calculoSunatRenta: sunatRentaInput,
+        coeficienteRenta: coeficienteInput
+      });
+      setDeclaracion(res.liquidacion);
+      showNotification(res.message, res.liquidacion.estado_coincidencia === "DISCREPANCIA");
+    } catch (err: any) {
+      showNotification(err.message || "Error al comparar con cálculo SUNAT", true);
+    } finally {
+      setComparandoLoading(false);
+    }
+  };
+
+  const handleNotificarCliente = async () => {
+    if (!clienteSeleccionado) return;
+    setNotificandoCliente(true);
+    try {
+      const res = await api.notificarClienteLiquidacion(clienteSeleccionado.id, selectedPeriodo);
+      setDeclaracion(res.declaracion);
+      showNotification("Notificación enviada al cliente vía Email y WhatsApp con monto, NPS y fecha límite.");
+    } catch (err: any) {
+      showNotification(err.message || "Error al notificar al cliente", true);
+    } finally {
+      setNotificandoCliente(false);
+    }
+  };
+
+  const handleRegistrarPagoCliente = async (aprobado: boolean) => {
+    if (!declaracion) return;
+    setRegistrandoPago(true);
+    try {
+      const res = await api.registrarPagoDeclaracion(declaracion.id, {
+        aprobado,
+        observacion: observacionPago || undefined
+      });
+      setDeclaracion(res.declaracion);
+      showNotification(res.message, !aprobado);
+    } catch (err: any) {
+      showNotification(err.message || "Error al registrar comprobante de pago", true);
+    } finally {
+      setRegistrandoPago(false);
+    }
+  };
+
   const handleDeclararYGenerarNps = async () => {
     if (!clienteSeleccionado) return;
-    if (!confirm("¿Desea registrar la Declaración Jurada Mensual en SUNAT, generar el NPS y notificar al cliente?")) return;
+    if (!confirm("¿Desea presentar la Declaración Jurada en SUNAT, generar el NPS y preparar la constancia?")) return;
     setDeclarandoLoading(true);
     try {
-      const res = await api.declararYGenerarNps(clienteSeleccionado.id, selectedPeriodo);
+      const res = await api.declararYGenerarNps(clienteSeleccionado.id, selectedPeriodo, {
+        nps: npsManualInput.trim() || undefined,
+        numeroOrdenDj: ordenDjInput.trim() || undefined,
+        enviarNotificacion: true
+      });
       setDeclaracion(res.declaracion);
-      showNotification(`¡Declaración Jurada presentada con éxito! NPS generado: ${res.declaracion.nps}`);
+      showNotification(`¡Declaración Jurada presentada! Orden: ${res.declaracion.numero_orden_dj} | NPS: ${res.declaracion.nps}`);
     } catch (err: any) {
       showNotification(err.message || "Error al registrar declaración", true);
     } finally {
       setDeclarandoLoading(false);
+    }
+  };
+
+  // ==========================================
+  // MÉTODOS API DIRECTA SUNAT SIRE (OFICIAL)
+  // ==========================================
+  const handleApiAceptarPropuesta = async () => {
+    if (!clienteSeleccionado) return;
+    setApiActionLoading("aceptar");
+    try {
+      const res = await api.sireAceptarPropuesta(clienteSeleccionado.id, selectedPeriodo, apiDirectaTipo, sireAmbiente);
+      setApiDirectaResult(res);
+      if (res.numTicket) setApiTicketConsulta(res.numTicket);
+      showNotification(`Propuesta de ${apiDirectaTipo === "RCE" ? "Compras (RCE)" : "Ventas (RVIE)"} enviada para aceptación. Ticket: ${res.numTicket}`);
+      await cargarSire();
+    } catch (err: any) {
+      showNotification(err.message || "Error al aceptar propuesta en SUNAT", true);
+    } finally {
+      setApiActionLoading(null);
+    }
+  };
+
+  const handleApiReemplazarPropuesta = async () => {
+    if (!clienteSeleccionado) return;
+    setApiActionLoading("reemplazar");
+    try {
+      const res = await api.sireReemplazarPropuesta(clienteSeleccionado.id, selectedPeriodo, apiDirectaTipo, {
+        ambiente: sireAmbiente,
+        archivoNombre: reemplazoArchivoNombre || undefined
+      });
+      setApiDirectaResult(res);
+      if (res.numTicket) setApiTicketConsulta(res.numTicket);
+      showNotification(`Estructura de reemplazo enviada exitosamente a SUNAT SIRE. Ticket: ${res.numTicket}`);
+      await cargarSire();
+    } catch (err: any) {
+      showNotification(err.message || "Error al reemplazar propuesta en SUNAT", true);
+    } finally {
+      setApiActionLoading(null);
+    }
+  };
+
+  const handleApiRegistrarPreliminar = async () => {
+    if (!clienteSeleccionado) return;
+    setApiActionLoading("registrar");
+    try {
+      const res = await api.sireRegistrarPreliminar(clienteSeleccionado.id, selectedPeriodo, apiDirectaTipo, sireAmbiente);
+      setApiDirectaResult(res);
+      if (res.numTicket) setApiTicketConsulta(res.numTicket);
+      showNotification(`Registro Preliminar generado ante SUNAT. Constancia: ${res.numConstancia || res.numTicket}`);
+      await cargarSire();
+    } catch (err: any) {
+      showNotification(err.message || "Error al registrar preliminar en SUNAT", true);
+    } finally {
+      setApiActionLoading(null);
+    }
+  };
+
+  const handleApiConsultarTicket = async (ticketTarget?: string) => {
+    if (!clienteSeleccionado) return;
+    const ticketToQuery = ticketTarget || apiTicketConsulta;
+    if (!ticketToQuery.trim()) {
+      showNotification("Ingrese un número de ticket a consultar en SUNAT", true);
+      return;
+    }
+    setApiActionLoading("ticket");
+    try {
+      const res = await api.sireConsultarTicket(clienteSeleccionado.id, selectedPeriodo, apiDirectaTipo, ticketToQuery.trim(), sireAmbiente);
+      setApiTicketResult(res);
+      showNotification(`Estado del Ticket ${ticketToQuery}: ${res.desEstado || "PROCESADO"}`);
+    } catch (err: any) {
+      showNotification(err.message || "Error al consultar estado de ticket", true);
+    } finally {
+      setApiActionLoading(null);
+    }
+  };
+
+  const handleApiConsultarPropuestaDirecta = async () => {
+    if (!clienteSeleccionado) return;
+    setApiPropuestaLoading(true);
+    try {
+      const res = await api.sireConsultarPropuestaDirecta(clienteSeleccionado.id, selectedPeriodo, apiDirectaTipo, sireAmbiente);
+      setApiPropuestaComps(res.comprobantes || []);
+      setApiDirectaResult(res);
+      showNotification(`Se consultaron ${res.totalRegistros || 0} comprobantes directamente desde la API oficial de SUNAT.`);
+    } catch (err: any) {
+      setApiDirectaResult(err?.payload || { success: false, error: err.message });
+      showNotification(err.message || "Error al consultar comprobantes de la API SUNAT", true);
+    } finally {
+      setApiPropuestaLoading(false);
     }
   };
 
@@ -350,994 +690,919 @@ export default function ContadorSirePage() {
   });
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto animate-fade-in pb-12">
-      {/* ALERTS */}
-      {successMsg && (
-        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
-          <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
-          <span className="text-sm font-medium">{successMsg}</span>
-        </div>
-      )}
-      {errorMsg && (
-        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
-          <AlertTriangle className="w-5 h-5 flex-shrink-0" />
-          <span className="text-sm font-medium">{errorMsg}</span>
-        </div>
-      )}
+    <div>
+      <div className="space-y-6 max-w-7xl mx-auto animate-fade-in pb-12">
+        {/* ALERTS */}
+        {successMsg && (
+          <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
+            <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm font-medium">{successMsg}</span>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
+            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm font-medium">{errorMsg}</span>
+          </div>
+        )}
 
-      {/* 1. CABECERA PRINCIPAL */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5 tracking-tight">
-            <Calculator className="h-6 w-6 text-blue-600 dark:text-blue-400" />
-            SIRE SUNAT
-          </h1>
-        </div>
-
-        {/* SELECTORES DE CLIENTE Y PERIODO */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xs">
-            <Building2 className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
-            <div className="flex flex-col">
-              <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Cliente</span>
-              <select
-                value={clienteSeleccionado?.id || ""}
-                onChange={(e) => setSelectedClienteId(Number(e.target.value))}
-                className="bg-transparent text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-hidden cursor-pointer max-w-[200px] sm:max-w-[240px] truncate"
-              >
-                {clientes.map((c) => (
-                  <option key={c.id} value={c.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                    {c.razon_social} ({c.ruc})
-                  </option>
-                ))}
-              </select>
-            </div>
+        {/* 1. CABECERA PRINCIPAL */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5 tracking-tight">
+              <Calculator className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+              Sistema Integrado de Registros Electrónicos (SIRE)
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xs">
-            <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
-            <div className="flex flex-col">
-              <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Periodo Fiscal</span>
-              <select
-                value={selectedPeriodo}
-                onChange={(e) => setSelectedPeriodo(e.target.value)}
-                className="bg-transparent text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-hidden cursor-pointer"
-              >
-                <optgroup label="Ejercicio 2026" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  <option value="2026-08">2026 - Agosto</option>
-                  <option value="2026-07">2026 - Julio</option>
-                  <option value="2026-06">2026 - Junio</option>
-                </optgroup>
-                <optgroup label="Ejercicio 2025" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  <option value="2025-12">2025 - Diciembre</option>
-                  <option value="2025-11">2025 - Noviembre</option>
-                  <option value="2025-10">2025 - Octubre</option>
-                  <option value="2025-09">2025 - Setiembre</option>
-                  <option value="2025-08">2025 - Agosto</option>
-                  <option value="2025-07">2025 - Julio</option>
-                  <option value="2025-06">2025 - Junio</option>
-                  <option value="2025-05">2025 - Mayo</option>
-                  <option value="2025-04">2025 - Abril</option>
-                  <option value="2025-03">2025 - Marzo</option>
-                  <option value="2025-02">2025 - Febrero</option>
-                  <option value="2025-01">2025 - Enero</option>
-                </optgroup>
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* TABS DE NAVEGACIÓN */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-2">
-        <button
-          onClick={() => setActiveTab("sire")}
-          className={`flex items-center gap-2 px-5 py-3 font-semibold text-sm border-b-2 transition-all cursor-pointer ${activeTab === "sire"
-            ? "border-blue-600 text-blue-600 dark:text-blue-400"
-            : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-            }`}
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          SIRE: Compras y Ventas (RCE / RVIE)
-        </button>
-
-        <button
-          onClick={() => setActiveTab("liquidacion")}
-          className={`flex items-center gap-2 px-5 py-3 font-semibold text-sm border-b-2 transition-all cursor-pointer ${activeTab === "liquidacion"
-            ? "border-blue-600 text-blue-600 dark:text-blue-400"
-            : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-            }`}
-        >
-          <Calculator className="w-4 h-4" />
-          Liquidación de Impuestos & NPS (Form. 621)
-        </button>
-
-        </div>
-
-      {/* ========================================================= */}
-      {/* TAB 1: SIRE (RCE / RVIE)                                  */}
-      {/* ========================================================= */}
-      {activeTab === "sire" && (
-        <div className="space-y-6">
-          {/* BARRA DE HERRAMIENTAS SIRE */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 mr-1">Libro:</span>
-              <button
-                onClick={() => setSireTipo("RCE")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RCE"
-                  ? "bg-blue-600 text-white shadow-sm"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200"
-                  }`}
-              >
-                RCE (Registro de Compras)
-              </button>
-              <button
-                onClick={() => setSireTipo("RVIE")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RVIE"
-                  ? "bg-blue-600 text-white shadow-sm"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200"
-                  }`}
-              >
-                RVIE (Registro de Ventas)
-              </button>
-
-              <Badge variant="outline" className="ml-1 font-mono text-xs">
-                {sirePropuesta?.estado || "NO_DESCARGADO"}
-              </Badge>
-
-              {sirePropuesta?.origen_datos === "API_SUNAT_OFICIAL" ? (
-                <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300 gap-1.5 font-medium text-xs">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  API SUNAT Oficial
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="border-amber-300 text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 gap-1.5 font-medium text-xs">
-                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  Modo Asistido
-                </Badge>
-              )}
-
-              {/* Selector de Ambiente SUNAT */}
-              <div className="flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 bg-slate-50 dark:bg-slate-800/60 text-[11px] ml-1">
-                <button
-                  type="button"
-                  title="Ambiente de Producción SUNAT (api-sire.sunat.gob.pe)"
-                  onClick={() => setSireAmbiente("prod")}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sireAmbiente === "prod"
-                      ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs"
-                      : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-                  }`}
+          {/* SELECTORES DE CLIENTE Y PERIODO */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xs">
+              <Building2 className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <div className="flex flex-col">
+                <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Cliente</span>
+                <select
+                  value={clienteSeleccionado?.id || ""}
+                  onChange={(e) => setSelectedClienteId(Number(e.target.value))}
+                  className="bg-transparent text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-hidden cursor-pointer max-w-[200px] sm:max-w-[240px] truncate"
                 >
-                  Prod
-                </button>
-                <button
-                  type="button"
-                  title="Ambiente de Pruebas Beta SUNAT (api-sire-beta.sunat.gob.pe)"
-                  onClick={() => setSireAmbiente("beta")}
-                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
-                    sireAmbiente === "beta"
-                      ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs"
-                      : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-                  }`}
-                >
-                  Beta
-                </button>
+                  {clientesActivos.length === 0 ? (
+                    <option value="" disabled className="bg-white dark:bg-slate-900 text-slate-500">
+                      Sin clientes activos
+                    </option>
+                  ) : (
+                    clientesActivos.map((c) => (
+                      <option key={c.id} value={c.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                        {c.razon_social} ({c.ruc})
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-2xs">
+              <Calendar className="h-4 w-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <div className="flex flex-col">
+                <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Periodo Fiscal</span>
+                <select
+                  value={selectedPeriodo}
+                  onChange={(e) => {
+                    setPeriodoSeleccionadoManualmente(true);
+                    setSelectedPeriodo(e.target.value);
+                  }}
+                  className="bg-transparent text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-hidden cursor-pointer"
+                >
+                  {periodosPorAnio.length === 0 ? (
+                    <option value={selectedPeriodo} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      {selectedPeriodo}
+                    </option>
+                  ) : (
+                    periodosPorAnio.map(({ anio, periodos }) => (
+                      <optgroup
+                        key={anio}
+                        label={`Ejercicio ${anio}`}
+                        className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-bold"
+                      >
+                        {periodos.map((p) => (
+                          <option
+                            key={p.codigo}
+                            value={p.codigo}
+                            className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-normal"
+                          >
+                            {p.nombre} {p.es_actual ? "(Actual)" : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))
+                  )}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* TRIGGER TO-BE: LLEGADA DE FECHA VENCIMIENTOS SEGÚN CRONOGRAMA SUNAT */}
+        {clienteSeleccionado && (
+          <div className="p-3.5 sm:p-4 rounded-xl bg-gradient-to-r from-slate-900 via-slate-800 to-blue-950 text-white border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-500/20 border border-blue-400/30 flex items-center justify-center shrink-0 text-blue-300">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-blue-300">
+                    Cronograma Oficial SUNAT
+                  </span>
+                  <Badge className="bg-white/10 text-white border-white/20 text-[10px] font-mono">
+                    Último dígito RUC: {vencimientoInfo?.ultimoDigito || clienteSeleccionado.ruc.slice(-1)}
+                  </Badge>
+                  <Badge className={`text-[10px] font-mono ${estadoRce ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" : "bg-slate-700 text-slate-300"}`}>
+                    RCE: {estadoRce || "SIN_EXTRAER"}
+                  </Badge>
+                  <Badge className={`text-[10px] font-mono ${estadoRvie ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" : "bg-slate-700 text-slate-300"}`}>
+                    RVIE: {estadoRvie || "SIN_EXTRAER"}
+                  </Badge>
+                </div>
+                <p className="text-xs sm:text-sm font-bold text-white">
+                  Vencimiento ({selectedPeriodo}):{" "}
+                  <span className="text-amber-300">
+                    {vencimientoInfo?.vencimientoFormateado || vencimientoInfo?.vencimiento || "Consultar cronograma oficial"}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => handleTestSireApi()}
-                disabled={sireTestingApi || !clienteSeleccionado}
-                className="gap-2 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
+                disabled={sireTestingApi}
+                className="h-8 text-xs bg-white/10 border-white/20 text-white hover:bg-white/20 dark:hover:bg-white/20 hover:text-white gap-1.5"
               >
                 <Globe className={`w-3.5 h-3.5 ${sireTestingApi ? "animate-spin" : ""}`} />
-                Probar Conexión API
+                Conexión API SUNAT
               </Button>
+            </div>
+          </div>
+        )}
 
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleExtraerSire(false)}
-                disabled={sireActionLoading}
-                className="gap-2 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50"
+        {/* STEPPER GUIADO TO-BE: PROCESO DE TRIBUTACIÓN 1 (6 ETAPAS) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          {[
+            { num: 1 as const, titulo: "1. Extraer y Cruzar", sub: "Propuesta RCE / RVIE" },
+            { num: 2 as const, titulo: "2. Preliminar", sub: "Generar / Modificar" },
+            { num: 3 as const, titulo: "3. Propuesta Final", sub: "Libros Electrónicos" },
+            { num: 4 as const, titulo: "4. Impuestos", sub: "Calcular y Comparar" },
+            { num: 5 as const, titulo: "5. DJ, Constancia y NPS", sub: "Notificar Cliente" },
+            { num: 6 as const, titulo: "6. Pago Cliente", sub: "Registrar Voucher" }
+          ].map((step) => {
+            const active = pasoActual === step.num;
+            const completed = pasoActual > step.num;
+            return (
+              <button
+                key={step.num}
+                type="button"
+                onClick={() => {
+                  setPasoActual(step.num);
+                  if (step.num >= 4) cargarLiquidacion();
+                }}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${active
+                  ? "bg-blue-600 text-white border-blue-600 shadow-sm ring-2 ring-blue-500/20"
+                  : completed
+                    ? "bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800"
+                    : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800"
+                  }`}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${sireActionLoading ? "animate-spin" : ""}`} />
-                Extraer Propuesta SIRE SUNAT
-              </Button>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-extrabold">{step.titulo}</span>
+                  {completed && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                </div>
+                <p className={`text-[11px] mt-0.5 truncate ${active ? "text-blue-100" : "text-slate-500 dark:text-slate-400"}`}>
+                  {step.sub}
+                </p>
+              </button>
+            );
+          })}
+        </div>
 
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setModalManualOpen(true)}
-                className="gap-2"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Agregar Recibo Manual (Luz/Agua)
-              </Button>
+        {/* ========================================================= */}
+        {/* PASO 1 TO-BE: EXTRAER Y CRUZAR PROPUESTA SIRE (RCE/RVIE)  */}
+        {/* ========================================================= */}
+        {pasoActual === 1 && (
+          <div className="space-y-6">
+            {/* BARRA DE HERRAMIENTAS SIRE */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 mr-1">Libro:</span>
+                <button
+                  onClick={() => setSireTipo("RCE")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RCE"
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+                    }`}
+                >
+                  RCE (Compras)
+                </button>
+                <button
+                  onClick={() => setSireTipo("RVIE")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RVIE"
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+                    }`}
+                >
+                  RVIE (Ventas)
+                </button>
+              </div>
 
-              {clienteSeleccionado && sirePropuesta && (
-                <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleExtraerSire(false)}
+                  disabled={sireActionLoading}
+                  className="gap-2 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-400"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${sireActionLoading ? "animate-spin" : ""}`} />
+                  Descargar Propuesta SIRE ({sireTipo})
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setModalManualOpen(true)}
+                  className="gap-2"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Adjuntar Recibo Manual (Luz/Agua)
+                </Button>
+
+                {clienteSeleccionado && sirePropuesta && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      window.open(api.getDescargaPlanoSireUrl(clienteSeleccionado.id, selectedPeriodo, sireTipo), "_blank");
+                      api.descargarPlanoSireAutenticado(clienteSeleccionado.id, selectedPeriodo, sireTipo)
+                        .catch((e) => showNotification(e.message, true));
                     }}
                     className="gap-2"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Descargar TXT SUNAT
+                    Descargar TXT
                   </Button>
+                )}
 
-                  <Button
-                    size="sm"
-                    onClick={handleConsolidarPropuesta}
-                    disabled={sirePropuesta.estado === "FINAL_ACEPTADA"}
-                    className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    Consolidar Propuesta Final
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* BANNER DE ORIGEN DE DATOS Y DIAGNÓSTICO SUNAT SIRE */}
-          {sirePropuesta && (
-            <div className={`p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-              sirePropuesta.origen_datos === "API_SUNAT_OFICIAL"
-                ? "bg-emerald-50/80 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-800/60"
-                : "bg-blue-50/80 border-blue-200 dark:bg-blue-950/20 dark:border-blue-800/60"
-            }`}>
-              <div className="flex items-start gap-3">
-                <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                  sirePropuesta.origen_datos === "API_SUNAT_OFICIAL"
-                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
-                    : "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
-                }`}>
-                  {sirePropuesta.origen_datos === "API_SUNAT_OFICIAL" ? (
-                    <ShieldCheck className="w-5 h-5" />
-                  ) : (
-                    <Sparkles className="w-5 h-5" />
-                  )}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                      {sirePropuesta.origen_datos === "API_SUNAT_OFICIAL"
-                        ? "Servicio Web Oficial API SUNAT SIRE (OAuth 2.0)"
-                        : "Modo Asistido (Cruce con Transacciones Registradas)"}
-                    </span>
-                    {sirePropuesta.ticket_sunat && (
-                      <Badge variant="outline" className="font-mono text-[10px] bg-white/70 dark:bg-slate-900/70">
-                        Ticket: {sirePropuesta.ticket_sunat}
-                      </Badge>
-                    )}
-                    <Badge variant="outline" className="text-[10px] uppercase font-mono bg-white/70 dark:bg-slate-900/70">
-                      Ambiente: {sireAmbiente === "beta" ? "BETA (api-sire-beta)" : "PRODUCCIÓN (api-sire)"}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    {sirePropuesta.api_diagnostico ||
-                      (sirePropuesta.origen_datos === "API_SUNAT_OFICIAL"
-                        ? "Comprobantes sincronizados directamente desde los servidores de SUNAT mediante su API REST oficial."
-                        : "Para conectar en vivo con api-sire.sunat.gob.pe, registre su Client ID y Client Secret en Gestión de Clientes.")}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
                 <Button
-                  variant="outline"
                   size="sm"
-                  onClick={() => handleTestSireApi()}
-                  disabled={sireTestingApi}
-                  className="text-xs gap-1.5 h-8 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 hover:bg-slate-50"
+                  onClick={() => setPasoActual(2)}
+                  className="gap-1.5 bg-blue-600 text-white"
                 >
-                  <Globe className={`w-3.5 h-3.5 text-blue-600 ${sireTestingApi ? "animate-spin" : ""}`} />
-                  Diagnosticar Conexión
+                  Siguiente: Preliminar
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
               </div>
             </div>
-          )}
 
-          {/* MÉTRICAS DE LA PROPUESTA Y CONCILIACIÓN */}
-          {sireMetricas && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <Card className="border-slate-200 dark:border-slate-800">
-                <CardContent className="pt-4 pb-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500 uppercase">Total Comprobantes</p>
-                      <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
-                        {sireMetricas.total}
-                      </p>
+            {/* MÉTRICAS DE LA PROPUESTA Y CONCILIACIÓN */}
+            {sireMetricas && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <Card className="border-slate-200 dark:border-slate-800">
+                  <CardContent className="pt-4 pb-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 uppercase">Total Comprobantes</p>
+                        <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
+                          {sireMetricas.total}
+                        </p>
+                      </div>
+                      <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-950/50 flex items-center justify-center text-blue-600">
+                        <FileText className="w-5 h-5" />
+                      </div>
                     </div>
-                    <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-950/50 flex items-center justify-center text-blue-600">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-2">
-                    {sireMetricas.coincidentes} coinciden al 100% con el sistema
-                  </p>
-                </CardContent>
-              </Card>
+                    <p className="text-xs text-slate-500 mt-2">
+                      {sireMetricas.coincidentes} coinciden al 100% con el sistema
+                    </p>
+                  </CardContent>
+                </Card>
 
-              <Card className="border-slate-200 dark:border-slate-800">
-                <CardContent className="pt-4 pb-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500 uppercase">Base Aceptada</p>
-                      <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
-                        S/ {Number(sireMetricas.baseAceptada || 0).toLocaleString("es-PE", { minimumFractionDigits: 2 })}
-                      </p>
+                <Card className="border-slate-200 dark:border-slate-800">
+                  <CardContent className="pt-4 pb-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 uppercase">Base Aceptada</p>
+                        <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
+                          S/ {Number(sireMetricas.baseAceptada || 0).toLocaleString("es-PE", { minimumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                      <div className="w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600">
+                        <Calculator className="w-5 h-5" />
+                      </div>
                     </div>
-                    <div className="w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600">
-                      <Calculator className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-2">Importe gravado registrado</p>
-                </CardContent>
-              </Card>
+                    <p className="text-xs text-slate-500 mt-2">Importe gravado registrado</p>
+                  </CardContent>
+                </Card>
 
-              <Card className="border-slate-200 dark:border-slate-800">
-                <CardContent className="pt-4 pb-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500 uppercase">IGV Aceptado</p>
-                      <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
-                        S/ {Number(sireMetricas.igvAceptado || 0).toLocaleString("es-PE", { minimumFractionDigits: 2 })}
-                      </p>
+                <Card className="border-slate-200 dark:border-slate-800">
+                  <CardContent className="pt-4 pb-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 uppercase">IGV Aceptado</p>
+                        <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+                          S/ {Number(sireMetricas.igvAceptado || 0).toLocaleString("es-PE", { minimumFractionDigits: 2 })}
+                        </p>
+                      </div>
+                      <div className="w-10 h-10 rounded-full bg-indigo-100 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600">
+                        <CreditCard className="w-5 h-5" />
+                      </div>
                     </div>
-                    <div className="w-10 h-10 rounded-full bg-indigo-100 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600">
-                      <CreditCard className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-2">
-                    {sireTipo === "RCE" ? "Crédito fiscal deducible" : "Débito fiscal por ventas"}
-                  </p>
-                </CardContent>
-              </Card>
+                    <p className="text-xs text-slate-500 mt-2">
+                      {sireTipo === "RCE" ? "Crédito fiscal deducible" : "Débito fiscal por ventas"}
+                    </p>
+                  </CardContent>
+                </Card>
 
-              <Card className="border-slate-200 dark:border-slate-800">
-                <CardContent className="pt-4 pb-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500 uppercase">Tasa de Coincidencia</p>
-                      <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
-                        {sireMetricas.porcentajeCoincidencia}%
-                      </p>
+                <Card className="border-slate-200 dark:border-slate-800">
+                  <CardContent className="pt-4 pb-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500 uppercase">Tasa de Coincidencia</p>
+                        <p className="text-2xl font-bold text-slate-800 dark:text-slate-100 mt-1">
+                          {sireMetricas.porcentajeCoincidencia}%
+                        </p>
+                      </div>
+                      <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-950/50 flex items-center justify-center text-amber-600">
+                        <Sparkles className="w-5 h-5" />
+                      </div>
                     </div>
-                    <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-950/50 flex items-center justify-center text-amber-600">
-                      <Sparkles className="w-5 h-5" />
+                    <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full mt-3 overflow-hidden">
+                      <div
+                        className="bg-emerald-500 h-full rounded-full transition-all"
+                        style={{ width: `${sireMetricas.porcentajeCoincidencia}%` }}
+                      />
                     </div>
-                  </div>
-                  <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full mt-3 overflow-hidden">
-                    <div
-                      className="bg-emerald-500 h-full rounded-full transition-all"
-                      style={{ width: `${sireMetricas.porcentajeCoincidencia}%` }}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          )}
-
-          {/* TABLA DE COMPROBANTES CON CRUCE */}
-          <Card className="border-slate-200 dark:border-slate-800">
-            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <CardTitle className="text-base font-bold">
-                    Comprobantes de {sireTipo === "RCE" ? "Compras (RCE)" : "Ventas (RVIE)"} - Periodo {selectedPeriodo}
-                  </CardTitle>
-                  <CardDescription>
-                    Cruce automático contra repositorio digital: identifique discrepancias y excluya compras no deducibles.
-                  </CardDescription>
-                </div>
-
-                {/* FILTROS POR ESTADO DE CRUCE */}
-                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg overflow-x-auto max-w-full">
-                  {[
-                    { id: "TODOS", label: "Todos" },
-                    { id: "COINCIDE", label: "Coinciden (100%)" },
-                    { id: "SOLO_EN_SUNAT", label: "Solo en SUNAT" },
-                    { id: "SOLO_EN_SISTEMA", label: "Solo en Sistema" },
-                    { id: "DISCREPANCIA_MONTO", label: "Discrepancia" },
-                    { id: "EXCLUIDO", label: "Excluidos" }
-                  ].map((filtro) => (
-                    <button
-                      key={filtro.id}
-                      onClick={() => setSireFiltroEstado(filtro.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-all ${sireFiltroEstado === filtro.id
-                        ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-                        }`}
-                    >
-                      {filtro.label}
-                    </button>
-                  ))}
-                </div>
+                  </CardContent>
+                </Card>
               </div>
-            </CardHeader>
+            )}
 
-            <CardContent className="p-0">
-              {sireLoading ? (
-                <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center">
-                  <RefreshCw className="w-8 h-8 animate-spin mb-3 text-blue-500" />
-                  <p className="text-sm">Cargando registros del SIRE...</p>
-                </div>
-              ) : comprobantesFiltrados.length === 0 ? (
-                <div className="p-12 text-center text-slate-400">
-                  <Info className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
-                  <p className="text-sm font-medium">No se registran comprobantes para este filtro o periodo.</p>
-                  <p className="text-xs text-slate-500 mt-1">Presione "Extraer Propuesta SIRE SUNAT" para sincronizar.</p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800 font-semibold uppercase tracking-wider text-[11px]">
-                      <tr>
-                        <th className="px-4 py-3 text-left">Tipo / Número</th>
-                        <th className="px-4 py-3 text-left">Fecha</th>
-                        <th className="px-4 py-3 text-left">Emisor / RUC</th>
-                        <th className="px-4 py-3 text-right">Base Imponible</th>
-                        <th className="px-4 py-3 text-right">IGV</th>
-                        <th className="px-4 py-3 text-right">Total</th>
-                        <th className="px-4 py-3 text-center">Estado Cruce</th>
-                        <th className="px-4 py-3 text-center">Acciones</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-                      {comprobantesFiltrados.map((comp) => (
-                        <tr
-                          key={comp.id}
-                          className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors ${comp.estado_cruce === "EXCLUIDO" ? "opacity-60 bg-rose-50/20" : ""
-                            }`}
-                        >
-                          <td className="px-4 py-3 font-medium">
-                            <span className="font-mono text-slate-900 dark:text-slate-100">
-                              {comp.tipo_comprobante === "01"
-                                ? "01 Factura"
-                                : comp.tipo_comprobante === "03"
-                                  ? "03 Boleta"
-                                  : comp.tipo_comprobante === "14"
-                                    ? "14 Serv. Público"
-                                    : `${comp.tipo_comprobante}`}
-                            </span>
-                            <div className="font-mono text-slate-500 text-[10px]">
-                              {comp.serie}-{comp.numero}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">{comp.fecha_emision}</td>
-                          <td className="px-4 py-3">
-                            <div className="font-semibold text-slate-800 dark:text-slate-200 line-clamp-1">
-                              {comp.emisor_razon_social}
-                            </div>
-                            <div className="font-mono text-slate-500 text-[10px]">{comp.emisor_ruc}</div>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-medium">
-                            S/ {Number(comp.base_imponible).toFixed(2)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-medium text-blue-600 dark:text-blue-400">
-                            S/ {Number(comp.igv).toFixed(2)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
-                            S/ {Number(comp.monto_total).toFixed(2)}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            {comp.estado_cruce === "COINCIDE" ? (
-                              <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300 text-[10px]">
-                                Coincide 100%
-                              </Badge>
-                            ) : comp.estado_cruce === "SOLO_EN_SUNAT" ? (
-                              <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 text-[10px]">
-                                Solo en SUNAT
-                              </Badge>
-                            ) : comp.estado_cruce === "SOLO_EN_SISTEMA" ? (
-                              <Badge className="bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-300 text-[10px]">
-                                Solo en Sistema
-                              </Badge>
-                            ) : comp.estado_cruce === "DISCREPANCIA_MONTO" ? (
-                              <Badge className="bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300 border-orange-300 text-[10px]">
-                                Discrepancia Monto
-                              </Badge>
-                            ) : comp.estado_cruce === "EXCLUIDO" ? (
-                              <Badge className="bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-300 text-[10px]">
-                                Excluido
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-[10px]">
-                                {comp.estado_cruce}
-                              </Badge>
-                            )}
-                            {comp.motivo_exclusion && comp.estado_cruce !== "EXCLUIDO" && (
-                              <div className="text-[10px] text-slate-500 mt-0.5 max-w-[150px] mx-auto truncate" title={comp.motivo_exclusion}>
-                                {comp.motivo_exclusion}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            {comp.estado_cruce === "EXCLUIDO" ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleIncluir(comp)}
-                                className="h-7 text-[11px] text-emerald-600 hover:text-emerald-700"
-                              >
-                                Reincorporar
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => {
-                                  setComprobanteToExcluir(comp);
-                                  setModalExcluirOpen(true);
-                                }}
-                                className="h-7 text-[11px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              >
-                                Excluir
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* TAB 2: LIQUIDACIÓN DE IMPUESTOS (FORMULARIO 621)         */}
-      {/* ========================================================= */}
-      {activeTab === "liquidacion" && (
-        <div className="space-y-6">
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Liquidación Mensual de Impuestos - Formulario Virtual 621
-              </h2>
-              <p className="text-xs text-slate-500">
-                Cálculo del IGV (Débito vs Crédito) y Pago a Cuenta del Impuesto a la Renta mensual para {clienteSeleccionado?.razon_social}.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={cargarLiquidacion}
-                disabled={liqLoading}
-                className="gap-2"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${liqLoading ? "animate-spin" : ""}`} />
-                Recalcular
-              </Button>
-
-              <Button
-                size="sm"
-                onClick={handleDeclararYGenerarNps}
-                disabled={declarandoLoading || declaracion?.estado_declaracion === "DECLARADO" || declaracion?.estado_declaracion === "CON_NPS"}
-                className="gap-2 bg-blue-600 hover:bg-blue-700 text-white"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Presentar DJ & Generar NPS
-              </Button>
-            </div>
-          </div>
-
-          {/* ESTADO DE CONCILIACIÓN CON SUNAT */}
-          {declaracion && (
-            <div
-              className={`p-4 rounded-xl border flex items-center justify-between ${declaracion.estado_coincidencia === "COINCIDE"
-                ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300"
-                : "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300"
-                }`}
-            >
-              <div className="flex items-center gap-3">
-                {declaracion.estado_coincidencia === "COINCIDE" ? (
-                  <CheckCircle2 className="w-6 h-6 flex-shrink-0 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="w-6 h-6 flex-shrink-0 text-amber-600" />
-                )}
-                <div>
-                  <h3 className="font-bold text-sm">
-                    {declaracion.estado_coincidencia === "COINCIDE"
-                      ? "Conformidad Tributaria: El cálculo interno coincide 100% con la proyección de SUNAT"
-                      : "Discrepancia detectada entre cálculo de ContaTask y proyección SUNAT"}
-                  </h3>
-                  <p className="text-xs opacity-90">
-                    {declaracion.estado_coincidencia === "COINCIDE"
-                      ? "Los montos de IGV y Renta calculados a partir de los libros consolidados del SIRE son idénticos a los del Formulario 621."
-                      : "Revise los comprobantes excluidos o manuales para asegurar la coherencia antes de enviar."}
-                  </p>
-                </div>
-              </div>
-              <Badge className="font-mono text-xs">
-                {declaracion.estado_coincidencia === "COINCIDE" ? "100% MATCH" : "REVISIÓN SUGERIDA"}
-              </Badge>
-            </div>
-          )}
-
-          {/* COMPARATIVA EN 2 COLUMNAS: INTERNO VS SUNAT */}
-          {declaracion && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* COLUMNA 1: CONTATASK */}
-              <Card className="border-blue-200 dark:border-blue-900 shadow-sm">
-                <CardHeader className="bg-blue-50/50 dark:bg-blue-950/30 border-b border-blue-100 dark:border-blue-900 pb-3">
-                  <div className="flex items-center justify-between">
-                    <CardTitle className="text-sm font-bold text-blue-900 dark:text-blue-300 flex items-center gap-2">
-                      <Calculator className="w-4 h-4 text-blue-600" />
-                      Cálculo Interno (ContaTask ERP)
+            {/* TABLA DE COMPROBANTES CON CRUCE */}
+            <Card className="border-slate-200 dark:border-slate-800">
+              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base font-bold">
+                      Comprobantes de {sireTipo === "RCE" ? "Compras (RCE)" : "Ventas (RVIE)"} - Periodo {selectedPeriodo}
                     </CardTitle>
-                    <Badge className="bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-                      Régimen: {declaracion.regimen_tributario}
-                    </Badge>
+                    <CardDescription>
+                      Cruce automático contra repositorio digital: identifique discrepancias y excluya compras no deducibles.
+                    </CardDescription>
                   </div>
-                </CardHeader>
-                <CardContent className="pt-4 space-y-3 text-xs">
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Ventas Netas Gravadas:</span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.ventas_base).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Débito Fiscal (IGV Ventas 18%):</span>
-                    <span className="font-mono font-semibold text-emerald-600">
-                      + S/ {Number(declaracion.ventas_igv).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Compras Netas Gravadas:</span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.compras_base).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Crédito Fiscal (IGV Compras 18%):</span>
-                    <span className="font-mono font-semibold text-rose-600">
-                      - S/ {Number(declaracion.compras_igv).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-2 bg-slate-50 dark:bg-slate-800/50 px-2 rounded-lg font-medium">
-                    <span>IGV a Pagar del Mes:</span>
-                    <span className="font-mono font-bold text-sm text-blue-600 dark:text-blue-400">
-                      S/ {Number(declaracion.igv_determinado).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">
-                      Pago a Cuenta Renta ({Number(declaracion.coeficiente_renta * 100).toFixed(1)}%):
-                    </span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.renta_determinada).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-2.5 bg-blue-50 dark:bg-blue-950/40 px-3 rounded-lg font-bold text-slate-900 dark:text-slate-100 text-sm">
-                    <span>Total Tributos a Pagar:</span>
-                    <span className="font-mono text-base text-blue-700 dark:text-blue-300">
-                      S/ {Number(declaracion.total_tributo_pagar).toFixed(2)}
-                    </span>
-                  </div>
-                </CardContent>
-              </Card>
 
-              {/* COLUMNA 2: PROYECCIÓN SUNAT */}
-              <Card className="border-indigo-200 dark:border-indigo-900 shadow-sm">
-                <CardHeader className="bg-indigo-50/50 dark:bg-indigo-950/30 border-b border-indigo-100 dark:border-indigo-900 pb-3">
-                  <div className="flex items-center justify-between">
-                    <CardTitle className="text-sm font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-indigo-600" />
-                      Proyección Oficial SUNAT (Form. 621)
-                    </CardTitle>
-                    <Badge variant="outline" className="text-indigo-600 border-indigo-300">
-                      SIRE Automático
-                    </Badge>
+                  {/* FILTROS POR ESTADO DE CRUCE */}
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg overflow-x-auto max-w-full">
+                    {[
+                      { id: "TODOS", label: "Todos" },
+                      { id: "COINCIDE", label: "Coinciden (100%)" },
+                      { id: "SOLO_EN_SUNAT", label: "Solo en SUNAT" },
+                      { id: "SOLO_EN_SISTEMA", label: "Solo en Sistema" },
+                      { id: "DISCREPANCIA_MONTO", label: "Discrepancia" },
+                      { id: "EXCLUIDO", label: "Excluidos" }
+                    ].map((filtro) => (
+                      <button
+                        key={filtro.id}
+                        onClick={() => setSireFiltroEstado(filtro.id)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-all ${sireFiltroEstado === filtro.id
+                          ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm"
+                          : "text-slate-500"
+                          }`}
+                      >
+                        {filtro.label}
+                      </button>
+                    ))}
                   </div>
-                </CardHeader>
-                <CardContent className="pt-4 space-y-3 text-xs">
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Casilla 100 (Ventas Gravadas):</span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.ventas_base).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Casilla 101 (IGV Débito):</span>
-                    <span className="font-mono font-semibold text-emerald-600">
-                      + S/ {Number(declaracion.ventas_igv).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Casilla 107 (Compras Nacionales):</span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.compras_base).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Casilla 108 (Crédito Fiscal):</span>
-                    <span className="font-mono font-semibold text-rose-600">
-                      - S/ {Number(declaracion.compras_igv).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-2 bg-slate-50 dark:bg-slate-800/50 px-2 rounded-lg font-medium">
-                    <span>Casilla 140 (IGV Resultante SUNAT):</span>
-                    <span className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400">
-                      S/ {Number(declaracion.calculo_sunat_igv ?? declaracion.igv_determinado).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Casilla 312 (Pago a Cuenta Renta SUNAT):</span>
-                    <span className="font-mono font-semibold">
-                      S/ {Number(declaracion.calculo_sunat_renta ?? declaracion.renta_determinada).toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-2.5 bg-indigo-50 dark:bg-indigo-950/40 px-3 rounded-lg font-bold text-slate-900 dark:text-slate-100 text-sm">
-                    <span>Casilla 180 (Importe Total SUNAT):</span>
-                    <span className="font-mono text-base text-indigo-700 dark:text-indigo-300">
-                      S/ {Number(
-                        (declaracion.calculo_sunat_igv ?? declaracion.igv_determinado) +
-                        (declaracion.calculo_sunat_renta ?? declaracion.renta_determinada)
-                      ).toFixed(2)}
-                    </span>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          )}
-
-          {/* PANEL DE NPS Y CONSTANCIA */}
-          {declaracion && (
-            <Card className="border-emerald-200 dark:border-emerald-900 bg-emerald-50/20 dark:bg-emerald-950/10">
-              <CardHeader className="pb-3 border-b border-emerald-100 dark:border-emerald-900">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-base font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                    Constancia de Presentación & Número de Pago SUNAT (NPS)
-                  </CardTitle>
-                  <Badge className="bg-emerald-600 text-white font-mono">
-                    ESTADO: {declaracion.estado_declaracion}
-                  </Badge>
                 </div>
               </CardHeader>
-              <CardContent className="pt-4">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800">
-                    <p className="text-xs text-slate-500 uppercase font-semibold">Número de Pago SUNAT</p>
-                    <p className="text-2xl font-mono font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
-                      {declaracion.nps || "PENDIENTE DE GENERAR"}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Válido para banca por internet y agentes autorizados
-                    </p>
-                  </div>
 
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                    <p className="text-xs text-slate-500 uppercase font-semibold">N° Orden DJ</p>
-                    <p className="text-lg font-mono font-bold text-slate-800 dark:text-slate-200 mt-1">
-                      {declaracion.numero_orden_dj || "PENDIENTE"}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Fecha Límite: {declaracion.fecha_limite_pago || "18/09/2026"}
-                    </p>
+              <CardContent className="p-0">
+                {sireLoading ? (
+                  <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center">
+                    <RefreshCw className="w-8 h-8 animate-spin mb-3 text-blue-500" />
+                    <p className="text-sm">Cargando registros del SIRE...</p>
                   </div>
+                ) : comprobantesFiltrados.length === 0 ? (
+                  <div className="p-12 text-center text-slate-400">
+                    <Info className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
+                    <p className="text-sm font-medium">No se registran comprobantes para este filtro o periodo.</p>
+                    <p className="text-xs text-slate-500 mt-1">Presione "Extraer Propuesta SIRE SUNAT" para sincronizar.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800 font-semibold uppercase tracking-wider text-[11px]">
+                        <tr>
+                          <th className="px-4 py-3 text-left">Tipo / Número</th>
+                          <th className="px-4 py-3 text-left">Fecha</th>
+                          <th className="px-4 py-3 text-left">Emisor / RUC</th>
+                          <th className="px-4 py-3 text-right">Base Imponible</th>
+                          <th className="px-4 py-3 text-right">IGV</th>
+                          <th className="px-4 py-3 text-right">Total</th>
+                          <th className="px-4 py-3 text-center">Estado Cruce</th>
+                          <th className="px-4 py-3 text-center">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                        {comprobantesFiltrados.map((comp) => (
+                          <tr
+                            key={comp.id}
+                            className={`transition-colors ${comp.estado_cruce === "EXCLUIDO" ? "opacity-60 bg-rose-50/20" : ""
+                              }`}
+                          >
+                            <td className="px-4 py-3 font-medium">
+                              <span className="font-mono text-slate-900 dark:text-slate-100">
+                                {comp.tipo_comprobante === "01"
+                                  ? "01 Factura"
+                                  : comp.tipo_comprobante === "03"
+                                    ? "03 Boleta"
+                                    : comp.tipo_comprobante === "14"
+                                      ? "14 Serv. Público"
+                                      : `${comp.tipo_comprobante}`}
+                              </span>
+                              <div className="font-mono text-slate-500 text-[10px]">
+                                {comp.serie}-{comp.numero}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap font-mono">{formatFechaTabla(comp.fecha_emision)}</td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200 line-clamp-1">
+                                {comp.emisor_razon_social}
+                              </div>
+                              <div className="font-mono text-slate-500 text-[10px]">{comp.emisor_ruc}</div>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-medium">
+                              S/ {Number(comp.base_imponible).toFixed(2)}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-medium text-blue-600 dark:text-blue-400">
+                              S/ {Number(comp.igv).toFixed(2)}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
+                              S/ {Number(comp.monto_total).toFixed(2)}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {comp.estado_cruce === "COINCIDE" ? (
+                                <Badge variant="outline" className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 text-[10px]">
+                                  Coincide 100%
+                                </Badge>
+                              ) : comp.estado_cruce === "SOLO_EN_SUNAT" ? (
+                                <Badge variant="outline" className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-800 text-[10px]">
+                                  Solo en SUNAT
+                                </Badge>
+                              ) : comp.estado_cruce === "SOLO_EN_SISTEMA" ? (
+                                <Badge variant="outline" className="bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-300 dark:border-sky-800 text-[10px]">
+                                  Solo en Sistema
+                                </Badge>
+                              ) : comp.estado_cruce === "DISCREPANCIA_MONTO" ? (
+                                <Badge variant="outline" className="bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300 border-orange-300 dark:border-orange-800 text-[10px]">
+                                  Discrepancia Monto
+                                </Badge>
+                              ) : comp.estado_cruce === "EXCLUIDO" ? (
+                                <Badge variant="outline" className="bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-300 dark:border-rose-800 text-[10px]">
+                                  Excluido
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {comp.estado_cruce}
+                                </Badge>
+                              )}
+                              {comp.motivo_exclusion && comp.estado_cruce !== "EXCLUIDO" && (
+                                <div className="text-[10px] text-slate-500 mt-0.5 max-w-[150px] mx-auto truncate" title={comp.motivo_exclusion}>
+                                  {comp.motivo_exclusion}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {comp.estado_cruce === "EXCLUIDO" ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleIncluir(comp)}
+                                  className="h-7 text-[11px] text-emerald-600"
+                                >
+                                  Reincorporar
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setComprobanteToExcluir(comp);
+                                    setModalExcluirOpen(true);
+                                  }}
+                                  className="h-7 text-[11px] text-rose-600"
+                                >
+                                  Excluir
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
-                    <div>
-                      <p className="text-xs text-slate-500 uppercase font-semibold">Notificación al Cliente</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                        Aviso automático enviado a {clienteSeleccionado?.celular} y {clienteSeleccionado?.email}
+                {/* COMPUERTA DE DECISIÓN PASO 1: ¿Existen facturas irregulares o faltan? */}
+                {sirePropuesta && (
+                  <div className="mt-5 p-4 rounded-xl border-2 border-dashed border-amber-300 dark:border-amber-700/70 bg-amber-50/70 dark:bg-amber-950/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          ¿Existen facturas irregulares o faltan comprobantes digitales?
+                        </h4>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {sireMetricas && ((sireMetricas.soloSunat ?? 0) + (sireMetricas.discrepancias ?? 0)) > 0
+                          ? `Se detectaron ${sireMetricas.soloSunat ?? 0} comprobante(s) solo en SUNAT y ${sireMetricas.discrepancias ?? 0} con discrepancia de monto. Excluye inválidos en la tabla o adjunta recibos faltantes antes de continuar.`
+                          : "Todos los comprobantes han sido cruzados con el repositorio digital del cliente. Puedes agregar recibos faltantes o avanzar al Paso 2."}
                       </p>
                     </div>
-                    <div className="flex gap-2 mt-3">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={handleDeclararYGenerarNps}
-                        className="text-xs gap-1.5 w-full"
+                        onClick={() => setModalManualOpen(true)}
+                        className="border-amber-300 text-amber-800 dark:text-amber-300 gap-1.5"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                        Reenviar por WhatsApp
+                        <Plus className="w-3.5 h-3.5" />
+                        Sí: Adjuntar recibo faltante
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => setPasoActual(2)}
+                        className="bg-blue-600 text-white gap-1.5 font-semibold"
+                      >
+                        No / Validado: Generar Preliminar
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* ========================================================= */}
+        {/* PASOS 2 AL 6 DEL FLUJO TO-BE DE TRIBUTACIÓN 1             */}
+        {/* ========================================================= */}
+        {pasoActual >= 2 && (
+          <PasosFinalesTributacion
+            pasoActual={pasoActual}
+            setPasoActual={setPasoActual}
+            clienteSeleccionado={clienteSeleccionado}
+            selectedPeriodo={selectedPeriodo}
+            sireTipo={sireTipo}
+            setSireTipo={setSireTipo}
+            sirePropuesta={sirePropuesta}
+            estadoRce={estadoRce}
+            estadoRvie={estadoRvie}
+            declaracion={declaracion}
+            liqLoading={liqLoading}
+            declarandoLoading={declarandoLoading}
+            apiActionLoading={apiActionLoading}
+            apiDirectaResult={apiDirectaResult}
+            apiTicketConsulta={apiTicketConsulta}
+            setApiTicketConsulta={setApiTicketConsulta}
+            apiTicketResult={apiTicketResult}
+            reemplazoModo={reemplazoModo}
+            setReemplazoModo={setReemplazoModo}
+            reemplazoArchivoNombre={reemplazoArchivoNombre}
+            setReemplazoArchivoNombre={setReemplazoArchivoNombre}
+            sunatIgvInput={sunatIgvInput}
+            setSunatIgvInput={setSunatIgvInput}
+            sunatRentaInput={sunatRentaInput}
+            setSunatRentaInput={setSunatRentaInput}
+            coeficienteInput={coeficienteInput}
+            setCoeficienteInput={setCoeficienteInput}
+            comparandoLoading={comparandoLoading}
+            npsManualInput={npsManualInput}
+            setNpsManualInput={setNpsManualInput}
+            ordenDjInput={ordenDjInput}
+            setOrdenDjInput={setOrdenDjInput}
+            notificandoCliente={notificandoCliente}
+            observacionPago={observacionPago}
+            setObservacionPago={setObservacionPago}
+            registrandoPago={registrandoPago}
+            copiadoTipo={copiadoTipo}
+            copiarAlPortapapeles={copiarAlPortapapeles}
+            onAceptarPreliminar={handleApiAceptarPropuesta}
+            onReemplazarPropuesta={handleApiReemplazarPropuesta}
+            onConsultarTicket={() => handleApiConsultarTicket()}
+            onConsolidarFinal={handleConsolidarPropuesta}
+            onRegistrarPreliminarSunat={handleApiRegistrarPreliminar}
+            onDescargarPlano={async () => {
+              if (!clienteSeleccionado) return;
+              try {
+                await api.descargarPlanoSireAutenticado(clienteSeleccionado.id, selectedPeriodo, sireTipo);
+              } catch (err: any) {
+                showNotification(err.message || "Error al descargar archivo plano SIRE", true);
+              }
+            }}
+            onRecalcularLiquidacion={cargarLiquidacion}
+            onCompararConSunat={handleCompararConSunat}
+            onDeclararYGenerarNps={handleDeclararYGenerarNps}
+            onNotificarCliente={handleNotificarCliente}
+            onRegistrarPagoCliente={handleRegistrarPagoCliente}
+            showNotification={showNotification}
+          />
+        )}
+
+        {/* ========================================================================= */}
+        {/* CONSOLA TÉCNICA COLAPSABLE: API DIRECTA SUNAT SIRE Y TICKETS             */}
+        {/* ========================================================================= */}
+        {mostrarConsolaApi && (
+          <div className="space-y-4 animate-fade-in">
+            <Card className="border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900">
+              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-sm font-bold flex items-center gap-2 text-indigo-700 dark:text-indigo-400">
+                      <Terminal className="w-4 h-4" />
+                      Consola Técnica API SUNAT SIRE ({apiDirectaTipo} — {selectedPeriodo})
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Diagnóstico directo de propuesta en vivo, consulta de tickets asíncronos y payloads SUNAT.
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setSireAmbiente("prod")}
+                        className={`px-2.5 py-1 rounded-md ${sireAmbiente === "prod" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-400"}`}
+                      >
+                        Producción
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSireAmbiente("beta")}
+                        className={`px-2.5 py-1 rounded-md ${sireAmbiente === "beta" ? "bg-amber-600 text-white" : "text-slate-600 dark:text-slate-400"}`}
+                      >
+                        BETA
+                      </button>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleApiConsultarPropuestaDirecta}
+                      disabled={apiPropuestaLoading}
+                      className="text-xs gap-1.5"
+                    >
+                      <Search className={`w-3.5 h-3.5 ${apiPropuestaLoading ? "animate-spin" : ""}`} />
+                      Consultar en vivo SUNAT
+                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        value={apiTicketConsulta}
+                        onChange={(e) => setApiTicketConsulta(e.target.value)}
+                        placeholder="N° Ticket SUNAT"
+                        className="h-8 w-40 text-xs font-mono"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleApiConsultarTicket()}
+                        disabled={apiActionLoading === "ticket"}
+                        className="text-xs"
+                      >
+                        Consultar Ticket
                       </Button>
                     </div>
                   </div>
                 </div>
+              </CardHeader>
+              <CardContent className="pt-4 space-y-4">
+                {apiTicketResult && (
+                  <div className="p-3 rounded-lg bg-slate-950 text-emerald-300 font-mono text-xs overflow-x-auto">
+                    <p className="font-bold text-emerald-400 mb-1">Resultado Ticket SUNAT:</p>
+                    <pre>{JSON.stringify(apiTicketResult, null, 2)}</pre>
+                  </div>
+                )}
+
+                {apiDirectaResult && (
+                  <div className="p-3 rounded-lg bg-slate-950 text-slate-200 font-mono text-xs overflow-x-auto max-h-60 overflow-y-auto">
+                    <p className="font-bold text-indigo-400 mb-1">Última Respuesta API Directa:</p>
+                    <pre>{JSON.stringify(apiDirectaResult, null, 2)}</pre>
+                  </div>
+                )}
+
+                {apiPropuestaComps.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-72 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 sticky top-0">
+                        <tr>
+                          <th className="p-2.5">Emisión</th>
+                          <th className="p-2.5">Tipo</th>
+                          <th className="p-2.5">Serie-Número</th>
+                          <th className="p-2.5">Contraparte</th>
+                          <th className="p-2.5 text-right">Base</th>
+                          <th className="p-2.5 text-right">IGV</th>
+                          <th className="p-2.5 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {apiPropuestaComps.slice(0, 50).map((comp: any, idx: number) => (
+                          <tr key={idx}>
+                            <td className="p-2.5 whitespace-nowrap font-mono">{formatFechaTabla(comp.fecEmision || comp.fecha_emision)}</td>
+                            <td className="p-2.5 font-mono">{comp.codTipoCpe || comp.codTipoCDP || comp.tipo_comprobante || "-"}</td>
+                            <td className="p-2.5 font-mono">
+                              {(comp.numSerie || comp.numSerieCDP || comp.serie || "")}-{(comp.numCpe || comp.numCDP || comp.numero || "")}
+                            </td>
+                            <td className="p-2.5 truncate max-w-[220px]">
+                              {comp.nomRazonSocial || comp.nomRazonSocialProveedor || comp.nomRazonSocialCliente || comp.emisor_razon_social || "-"}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              S/ {Number(comp.mtoBiGravada ?? comp.base_imponible ?? 0).toFixed(2)}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              S/ {Number(comp.mtoIgv ?? comp.igv ?? 0).toFixed(2)}
+                            </td>
+                            <td className="p-2.5 text-right font-bold text-slate-900 dark:text-slate-100">
+                              S/ {Number(comp.mtoTotal ?? comp.monto_total ?? 0).toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </CardContent>
             </Card>
-          )}
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL: EXCLUIR COMPROBANTE NO DEDUCIBLE                   */}
-      {/* ========================================================= */}
-      {modalExcluirOpen && comprobanteToExcluir && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
-              <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Ban className="w-5 h-5 text-rose-600" />
-                Excluir Comprobante del Registro
-              </h3>
-              <button
-                onClick={() => setModalExcluirOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl space-y-1 text-xs">
-              <p>
-                <strong>Comprobante:</strong> {comprobanteToExcluir.serie}-{comprobanteToExcluir.numero}
-              </p>
-              <p>
-                <strong>Emisor:</strong> {comprobanteToExcluir.emisor_razon_social} ({comprobanteToExcluir.emisor_ruc})
-              </p>
-              <p>
-                <strong>Monto Total:</strong> S/ {Number(comprobanteToExcluir.monto_total).toFixed(2)} (IGV: S/ {Number(comprobanteToExcluir.igv).toFixed(2)})
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Motivo de Exclusión / Irregularidad</Label>
-              <select
-                value={motivoExclusion}
-                onChange={(e) => setMotivoExclusion(e.target.value)}
-                className="w-full text-xs rounded-lg p-2.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                <option value="Gasto personal / no deducible (Art. 44 LIR)">Gasto personal / no deducible (Art. 44 LIR)</option>
-                <option value="Comprobante no corresponde al giro del negocio">Comprobante no corresponde al giro del negocio</option>
-                <option value="Comprobante anulado en origen por el proveedor">Comprobante anulado en origen por el proveedor</option>
-                <option value="Factura duplicada o registrada indebidamente">Factura duplicada o registrada indebidamente</option>
-              </select>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setModalExcluirOpen(false)}>
-                Cancelar
-              </Button>
-              <Button size="sm" onClick={handleExcluirConfirm} className="bg-rose-600 hover:bg-rose-700 text-white">
-                Confirmar Exclusión
-              </Button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* ========================================================= */}
-      {/* MODAL: AGREGAR RECIBO MANUAL (SERVICIOS PÚBLICOS LUZ/AGUA) */}
-      {/* ========================================================= */}
-      {modalManualOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
-              <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Plus className="w-5 h-5 text-blue-600" />
-                Agregar Recibo de Servicios Públicos (Manual)
-              </h3>
-              <button
-                onClick={() => setModalManualOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500">
-              Los recibos de agua, luz o telecomunicaciones muchas veces no se sincronizan automáticamente en el SIRE y deben registrarse con Tipo 14 para acreditar crédito fiscal.
-            </p>
-
-            <form onSubmit={handleAgregarManualSubmit} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Serie</Label>
-                  <Input
-                    required
-                    value={manualData.serie}
-                    onChange={(e) => setManualData({ ...manualData, serie: e.target.value })}
-                    placeholder="S001"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Número</Label>
-                  <Input
-                    required
-                    value={manualData.numero}
-                    onChange={(e) => setManualData({ ...manualData, numero: e.target.value })}
-                    placeholder="00129481"
-                  />
-                </div>
+        {/* ========================================================= */}
+        {/* MODAL: EXCLUIR COMPROBANTE NO DEDUCIBLE                   */}
+        {/* ========================================================= */}
+        {modalExcluirOpen && comprobanteToExcluir && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
+                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Ban className="w-5 h-5 text-rose-600" />
+                  Excluir Comprobante del Registro
+                </h3>
+                <button
+                  onClick={() => setModalExcluirOpen(false)}
+                  className="text-slate-400"
+                >
+                  ✕
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>RUC Emisor (Prestador)</Label>
-                  <Input
-                    required
-                    value={manualData.emisor_ruc}
-                    onChange={(e) => setManualData({ ...manualData, emisor_ruc: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Razón Social Emisor</Label>
-                  <Input
-                    required
-                    value={manualData.emisor_razon_social}
-                    onChange={(e) => setManualData({ ...manualData, emisor_razon_social: e.target.value })}
-                  />
-                </div>
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl space-y-1 text-xs">
+                <p>
+                  <strong>Comprobante:</strong> {comprobanteToExcluir.serie}-{comprobanteToExcluir.numero}
+                </p>
+                <p>
+                  <strong>Emisor:</strong> {comprobanteToExcluir.emisor_razon_social} ({comprobanteToExcluir.emisor_ruc})
+                </p>
+                <p>
+                  <strong>Monto Total:</strong> S/ {Number(comprobanteToExcluir.monto_total).toFixed(2)} (IGV: S/ {Number(comprobanteToExcluir.igv).toFixed(2)})
+                </p>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <Label>Base Imponible</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={manualData.base_imponible}
-                    onChange={(e) => {
-                      const base = parseFloat(e.target.value) || 0;
-                      const igv = Math.round(base * 0.18 * 100) / 100;
-                      setManualData({
-                        ...manualData,
-                        base_imponible: base,
-                        igv: igv,
-                        monto_total: Math.round((base + igv) * 100) / 100
-                      });
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>IGV (18%)</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={manualData.igv}
-                    readOnly
-                    className="bg-slate-100 dark:bg-slate-800"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Total</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={manualData.monto_total}
-                    readOnly
-                    className="bg-slate-100 dark:bg-slate-800 font-bold"
-                  />
-                </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">Motivo de Exclusión / Irregularidad</Label>
+                <select
+                  value={motivoExclusion}
+                  onChange={(e) => setMotivoExclusion(e.target.value)}
+                  className="w-full text-xs rounded-lg p-2.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="Gasto personal / no deducible (Art. 44 LIR)">Gasto personal / no deducible (Art. 44 LIR)</option>
+                  <option value="Comprobante no corresponde al giro del negocio">Comprobante no corresponde al giro del negocio</option>
+                  <option value="Comprobante anulado en origen por el proveedor">Comprobante anulado en origen por el proveedor</option>
+                  <option value="Factura duplicada o registrada indebidamente">Factura duplicada o registrada indebidamente</option>
+                </select>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3">
-                <Button variant="outline" type="button" size="sm" onClick={() => setModalManualOpen(false)}>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" size="sm" onClick={() => setModalExcluirOpen(false)}>
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" className="bg-blue-600 hover:bg-blue-700 text-white">
-                  Guardar e Incluir al RCE
+                <Button size="sm" onClick={handleExcluirConfirm} className="bg-rose-600 text-white">
+                  Confirmar Exclusión
                 </Button>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* ========================================================= */}
-      {/* MODAL: DIAGNÓSTICO Y CONEXIÓN API SUNAT SIRE             */}
-      {/* ========================================================= */}
+        {/* ========================================================= */}
+        {/* MODAL: AGREGAR RECIBO MANUAL (SERVICIOS PÚBLICOS LUZ/AGUA) */}
+        {/* ========================================================= */}
+        {modalManualOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
+                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Plus className="w-5 h-5 text-blue-600" />
+                  Agregar Recibo de Servicios Públicos (Manual)
+                </h3>
+                <button
+                  onClick={() => setModalManualOpen(false)}
+                  className="text-slate-400"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-500">
+                Los recibos de agua, luz o telecomunicaciones muchas veces no se sincronizan automáticamente en el SIRE y deben registrarse con Tipo 14 para acreditar crédito fiscal.
+              </p>
+
+              <form onSubmit={handleAgregarManualSubmit} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label>Serie</Label>
+                    <Input
+                      required
+                      value={manualData.serie}
+                      onChange={(e) => setManualData({ ...manualData, serie: e.target.value })}
+                      placeholder="S001"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Número</Label>
+                    <Input
+                      required
+                      value={manualData.numero}
+                      onChange={(e) => setManualData({ ...manualData, numero: e.target.value })}
+                      placeholder="00129481"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label>RUC Emisor (Prestador)</Label>
+                    <Input
+                      required
+                      value={manualData.emisor_ruc}
+                      onChange={(e) => setManualData({ ...manualData, emisor_ruc: e.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Razón Social Emisor</Label>
+                    <Input
+                      required
+                      value={manualData.emisor_razon_social}
+                      onChange={(e) => setManualData({ ...manualData, emisor_razon_social: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <Label>Base Imponible</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={manualData.base_imponible}
+                      onChange={(e) => {
+                        const base = parseFloat(e.target.value) || 0;
+                        const igv = Math.round(base * 0.18 * 100) / 100;
+                        setManualData({
+                          ...manualData,
+                          base_imponible: base,
+                          igv: igv,
+                          monto_total: Math.round((base + igv) * 100) / 100
+                        });
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>IGV (18%)</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={manualData.igv}
+                      readOnly
+                      className="bg-slate-100 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Total</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={manualData.monto_total}
+                      readOnly
+                      className="bg-slate-100 dark:bg-slate-800 font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3">
+                  <Button variant="outline" type="button" size="sm" onClick={() => setModalManualOpen(false)}>
+                    Cancelar
+                  </Button>
+                  <Button type="submit" size="sm" className="bg-blue-600 text-white">
+                    Guardar e Incluir al RCE
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================= */}
+        {/* MODAL: DIAGNÓSTICO Y CONEXIÓN API SUNAT SIRE             */}
+        {/* ========================================================= */}
+
+      </div>
       {modalSireApiOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in">
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
@@ -1359,7 +1624,7 @@ export default function ContadorSirePage() {
               <button
                 type="button"
                 onClick={() => setModalSireApiOpen(false)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-200/50 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 transition-colors"
                 title="Cerrar modal"
               >
                 ✕
@@ -1372,74 +1637,26 @@ export default function ContadorSirePage() {
                 <button
                   type="button"
                   onClick={() => setActiveDiagTab("resumen")}
-                  className={`pb-2.5 px-2 text-xs font-semibold border-b-2 transition-colors ${
-                    activeDiagTab === "resumen"
-                      ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                      : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                  }`}
+                  className={`pb-2.5 px-2 text-xs font-semibold border-b-2 transition-colors ${activeDiagTab === "resumen"
+                    ? "border-blue-600 text-blue-600 dark:text-blue-400"
+                    : "border-transparent text-slate-500"
+                    }`}
                 >
                   Diagnóstico y Estado
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveDiagTab("credenciales")}
-                  className={`pb-2.5 px-2 text-xs font-semibold border-b-2 flex items-center gap-1.5 transition-colors ${
-                    activeDiagTab === "credenciales"
-                      ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                      : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Configurar Credenciales
-                </button>
-                <button
-                  type="button"
                   onClick={() => setActiveDiagTab("guia")}
-                  className={`pb-2.5 px-2 text-xs font-semibold border-b-2 flex items-center gap-1.5 transition-colors ${
-                    activeDiagTab === "guia"
-                      ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                      : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                  }`}
+                  className={`pb-2.5 px-2 text-xs font-semibold border-b-2 flex items-center gap-1.5 transition-colors ${activeDiagTab === "guia"
+                    ? "border-blue-600 text-blue-600 dark:text-blue-400"
+                    : "border-transparent text-slate-500"
+                    }`}
                 >
                   <Info className="w-3.5 h-3.5" />
                   Manual SUNAT
                 </button>
               </div>
 
-              {/* Selector de Ambiente */}
-              <div className="flex items-center gap-1.5 pb-2.5">
-                <span className="text-[11px] text-slate-400 font-medium">Ambiente:</span>
-                <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200/60 dark:border-slate-700/60">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSireAmbiente("prod");
-                      handleTestSireApi("prod");
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                      sireAmbiente === "prod"
-                        ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-                    }`}
-                  >
-                    Producción
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSireAmbiente("beta");
-                      handleTestSireApi("beta");
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                      sireAmbiente === "beta"
-                        ? "bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-                    }`}
-                  >
-                    Beta Sandbox
-                  </button>
-                </div>
-              </div>
             </div>
 
             {/* Contenido con Scroll */}
@@ -1455,7 +1672,7 @@ export default function ContadorSirePage() {
                       Ejecutando Diagnóstico de Conectividad Oficial
                     </h4>
                     <p className="text-slate-500 dark:text-slate-400 text-xs mt-1">
-                      Conectando con servidores de SUNAT en ambiente {sireAmbiente === "beta" ? "BETA Sandbox" : "PRODUCCIÓN"}...
+                      Conectando con servidores de SUNAT...
                     </p>
                   </div>
                   <div className="max-w-md mx-auto space-y-2.5 text-left pt-2 text-xs">
@@ -1481,13 +1698,12 @@ export default function ContadorSirePage() {
                   {/* Tarjeta de Estado Principal */}
                   {sireApiTestResult ? (
                     <div
-                      className={`p-4 rounded-xl border ${
-                        sireApiTestResult.conectado
-                          ? "bg-emerald-50/80 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800"
-                          : sireApiTestResult.modo === "SIN_CREDENCIALES_API" || sireApiTestResult.modo === "SIN_CREDENCIALES_SOL"
+                      className={`p-4 rounded-xl border ${sireApiTestResult.conectado
+                        ? "bg-emerald-50/80 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800"
+                        : sireApiTestResult.modo === "SIN_CREDENCIALES_API" || sireApiTestResult.modo === "SIN_CREDENCIALES_SOL"
                           ? "bg-amber-50/80 border-amber-200 dark:bg-amber-950/30 dark:border-amber-800"
                           : "bg-rose-50/80 border-rose-200 dark:bg-rose-950/30 dark:border-rose-800"
-                      }`}
+                        }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5">
@@ -1495,11 +1711,10 @@ export default function ContadorSirePage() {
                             <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                           ) : (
                             <AlertTriangle
-                              className={`w-5 h-5 mt-0.5 shrink-0 ${
-                                sireApiTestResult.modo?.includes("SIN_CREDENCIALES")
-                                  ? "text-amber-600 dark:text-amber-400"
-                                  : "text-rose-600 dark:text-rose-400"
-                              }`}
+                              className={`w-5 h-5 mt-0.5 shrink-0 ${sireApiTestResult.modo?.includes("SIN_CREDENCIALES")
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-rose-600 dark:text-rose-400"
+                                }`}
                             />
                           )}
                           <div>
@@ -1507,19 +1722,16 @@ export default function ContadorSirePage() {
                               {sireApiTestResult.conectado
                                 ? "Conexión Activa y Validada con SUNAT"
                                 : sireApiTestResult.modo === "SIN_CREDENCIALES_API"
-                                ? "Credenciales Web API No Configuradas"
-                                : sireApiTestResult.modo === "SIN_CREDENCIALES_SOL"
-                                ? "Credenciales Clave SOL Incompletas"
-                                : "Falla de Autenticación con SUNAT"}
+                                  ? "Credenciales Web API No Configuradas"
+                                  : sireApiTestResult.modo === "SIN_CREDENCIALES_SOL"
+                                    ? "Credenciales Clave SOL Incompletas"
+                                    : "Falla de Autenticación con SUNAT"}
                             </span>
                             <p className="mt-1 text-slate-700 dark:text-slate-300 leading-relaxed text-xs">
                               {sireApiTestResult.mensaje}
                             </p>
                           </div>
                         </div>
-                        <Badge variant="outline" className="font-mono text-[10px] shrink-0">
-                          {sireApiTestResult.modo || (sireApiTestResult.conectado ? "ONLINE" : "ERROR")}
-                        </Badge>
                       </div>
 
                       {/* Interpretación Técnica y Consejos en caso de error */}
@@ -1607,7 +1819,7 @@ export default function ContadorSirePage() {
 
                     {sireApiTestResult?.tokenValidoHasta && (
                       <div className="flex items-center justify-between p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/60">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium">Token Bearer Vigente Hasta:</span>
+                        <span className="text-slate-600 dark:text-slate-300 font-medium">Token Vigente Hasta:</span>
                         <span className="font-mono text-emerald-700 dark:text-emerald-400 font-semibold">
                           {new Date(sireApiTestResult.tokenValidoHasta).toLocaleString("es-PE")}
                         </span>
@@ -1699,7 +1911,7 @@ export default function ContadorSirePage() {
                           <button
                             type="button"
                             onClick={() => setMostrarClave(!mostrarClave)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
                           >
                             {mostrarClave ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
@@ -1749,7 +1961,7 @@ export default function ContadorSirePage() {
                       type="submit"
                       size="sm"
                       disabled={guardandoCredenciales}
-                      className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5"
+                      className="bg-blue-600 text-white gap-1.5"
                     >
                       <Save className="w-3.5 h-3.5" />
                       {guardandoCredenciales ? "Guardando y Probando..." : "Guardar y Probar Conexión"}
@@ -1808,20 +2020,9 @@ export default function ContadorSirePage() {
                         <span className="font-bold text-slate-800 dark:text-slate-200 text-xs">Copiar Client ID y Client Secret</span>
                       </div>
                       <p className="text-slate-600 dark:text-slate-400 text-[11px] pl-7">
-                        Copie ambos valores generados y péguelos en la pestaña <strong>Configurar Credenciales</strong> de este modal o en Gestión de Clientes.
+                        Copie ambos valores generados y péguelos en la pestaña <strong>Clave Sol</strong> en el Directorio de Clientes.
                       </p>
                     </div>
-                  </div>
-
-                  <div className="pt-2 flex justify-end">
-                    <Button
-                      size="sm"
-                      onClick={() => setActiveDiagTab("credenciales")}
-                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs gap-1.5"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      Ir al Formulario de Credenciales
-                    </Button>
                   </div>
                 </div>
               )}
@@ -1849,29 +2050,6 @@ export default function ContadorSirePage() {
                 >
                   Cerrar
                 </Button>
-
-                {sireApiTestResult?.conectado ? (
-                  <Button
-                    size="sm"
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-semibold shadow-xs"
-                    onClick={() => {
-                      setModalSireApiOpen(false);
-                      handleExtraerSire(true);
-                    }}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Extraer Propuesta Oficial Ahora
-                  </Button>
-                ) : activeDiagTab !== "credenciales" ? (
-                  <Button
-                    size="sm"
-                    className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5 text-xs font-semibold shadow-xs"
-                    onClick={() => setActiveDiagTab("credenciales")}
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    Configurar Credenciales
-                  </Button>
-                ) : null}
               </div>
             </div>
           </div>

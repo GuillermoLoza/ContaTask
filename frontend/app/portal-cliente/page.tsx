@@ -26,6 +26,8 @@ export default function ResumenPortalClientePage() {
   const {
     clienteInfo,
     transacciones,
+    declaraciones,
+    tributosPendientesCount,
     loading,
     pendientesCount,
     validadosCount,
@@ -83,6 +85,28 @@ export default function ResumenPortalClientePage() {
           </Button>
         </div>
       </div>
+
+      {/* Alerta de Tributo / NPS Notificado por el Contador */}
+      {tributosPendientesCount > 0 && (
+        <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-bold text-blue-800 dark:text-blue-300 uppercase tracking-wider">
+              Notificación de Tributo Mensual Disponible
+            </p>
+            <p className="text-xs text-slate-700 dark:text-slate-300">
+              Tiene {tributosPendientesCount} liquidación(es) con código <strong>NPS</strong> pendiente de pago. Realice su pago y envíe el comprobante a su contador.
+              {declaraciones[0]?.nps ? ` Último NPS: ${declaraciones[0].nps} (S/ ${Number(declaraciones[0].total_tributo_pagar || 0).toFixed(2)}).` : ""}
+            </p>
+          </div>
+          <Link
+            href={`/portal-cliente/tributos${querySuffix}`}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0"
+          >
+            Pagar y Enviar Comprobante
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
 
       {/* 4 Tarjetas KPI Métricas */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

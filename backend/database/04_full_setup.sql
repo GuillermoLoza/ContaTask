@@ -28,10 +28,33 @@ CREATE TABLE IF NOT EXISTS usuarios (
     ruc VARCHAR(20),
     empresa_nombre VARCHAR(200),
     telefono VARCHAR(30),
+    colegiatura VARCHAR(100),
+    cargo_titulo VARCHAR(150),
+    direccion_estudio VARCHAR(255),
+    pie_firma TEXT,
     activo BOOLEAN DEFAULT TRUE,
+    mfa_enabled BOOLEAN DEFAULT FALSE,
+    mfa_secret VARCHAR(255),
+    mfa_recovery_codes TEXT,
+    mfa_verified_at TIMESTAMPTZ,
+    reset_password_code VARCHAR(255),
+    reset_password_expires_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Migración segura si la tabla usuarios ya existía sin columnas de perfil profesional, MFA o recuperación
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS colegiatura VARCHAR(100);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cargo_titulo VARCHAR(150);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS direccion_estudio VARCHAR(255);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS pie_firma TEXT;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN DEFAULT FALSE;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS mfa_secret VARCHAR(255);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS mfa_recovery_codes TEXT;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS mfa_verified_at TIMESTAMPTZ;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS reset_password_code VARCHAR(255);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS reset_password_expires_at TIMESTAMPTZ;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
 
 CREATE INDEX IF NOT EXISTS idx_usuarios_email ON usuarios(email);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol);
@@ -63,6 +86,17 @@ CREATE TABLE IF NOT EXISTS clientes (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS usuario_sol VARCHAR(50);
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS clave_sol VARCHAR(100);
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_client_id VARCHAR(100);
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_client_secret VARCHAR(100);
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_token TEXT;
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_token_expires_at TIMESTAMPTZ;
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_estado_conexion VARCHAR(50) DEFAULT 'NO_CONFIGURADO';
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_ultimo_acceso TIMESTAMPTZ;
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS sunat_ultimo_error TEXT;
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
 
 CREATE INDEX IF NOT EXISTS idx_clientes_ruc ON clientes(ruc);
 CREATE INDEX IF NOT EXISTS idx_clientes_email ON clientes(email);
@@ -205,6 +239,9 @@ CREATE TABLE IF NOT EXISTS buzon_sol_mensajes (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE buzon_sol_mensajes ADD COLUMN IF NOT EXISTS categoria_buzon VARCHAR(50) DEFAULT 'NOTIFICACION';
+ALTER TABLE buzon_sol_mensajes ADD COLUMN IF NOT EXISTS detalle_json TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_buzon_cliente_id ON buzon_sol_mensajes(cliente_id);
 CREATE INDEX IF NOT EXISTS idx_buzon_cliente_ruc ON buzon_sol_mensajes(cliente_ruc);
 CREATE INDEX IF NOT EXISTS idx_buzon_numero_notif ON buzon_sol_mensajes(numero_notificacion);
@@ -234,6 +271,228 @@ CREATE TABLE IF NOT EXISTS whatsapp_mensajes (
 CREATE INDEX IF NOT EXISTS idx_whatsapp_phone ON whatsapp_mensajes(phone_number);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_cliente_id ON whatsapp_mensajes(cliente_id);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_cliente_ruc ON whatsapp_mensajes(cliente_ruc);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_is_read ON whatsapp_mensajes(is_read);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_timestamp ON whatsapp_mensajes(timestamp);
+
+-- 1.10 Tabla: sire_propuestas (Propuestas RVIE y RCE de SUNAT)
+CREATE TABLE IF NOT EXISTS sire_propuestas (
+    id SERIAL PRIMARY KEY,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    cliente_ruc VARCHAR(11) NOT NULL,
+    periodo VARCHAR(10) NOT NULL,
+    tipo_registro VARCHAR(10) NOT NULL, -- 'RVIE' (Ventas) | 'RCE' (Compras)
+    estado VARCHAR(30) DEFAULT 'PROPUESTA_SUNAT', -- 'PROPUESTA_SUNAT' | 'PRELIMINAR' | 'FINAL_ACEPTADA' | 'REEMPLAZADA'
+    total_comprobantes INTEGER DEFAULT 0,
+    base_imponible NUMERIC(14, 2) DEFAULT 0,
+    igv NUMERIC(14, 2) DEFAULT 0,
+    total NUMERIC(14, 2) DEFAULT 0,
+    ticket_sunat VARCHAR(50),
+    origen_datos VARCHAR(50) DEFAULT 'CRUCE_INTERNO',
+    api_diagnostico TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE sire_propuestas ADD COLUMN IF NOT EXISTS origen_datos VARCHAR(50) DEFAULT 'CRUCE_INTERNO';
+ALTER TABLE sire_propuestas ADD COLUMN IF NOT EXISTS api_diagnostico TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_sire_propuestas_cliente_id ON sire_propuestas(cliente_id);
+CREATE INDEX IF NOT EXISTS idx_sire_propuestas_cliente_ruc ON sire_propuestas(cliente_ruc);
+CREATE INDEX IF NOT EXISTS idx_sire_propuestas_periodo ON sire_propuestas(periodo);
+
+-- 1.11 Tabla: sire_comprobantes (Detalle de comprobantes de la propuesta SIRE)
+CREATE TABLE IF NOT EXISTS sire_comprobantes (
+    id SERIAL PRIMARY KEY,
+    sire_propuesta_id INTEGER REFERENCES sire_propuestas(id) ON DELETE CASCADE,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    periodo VARCHAR(10) NOT NULL,
+    tipo_registro VARCHAR(10) NOT NULL, -- 'RVIE' | 'RCE'
+    tipo_comprobante VARCHAR(10) NOT NULL, -- '01'=Factura, '03'=Boleta, '07'=Nota Cred, '08'=Nota Deb, '14'=Servicios
+    serie VARCHAR(10) NOT NULL,
+    numero VARCHAR(20) NOT NULL,
+    emisor_ruc VARCHAR(11),
+    emisor_razon_social VARCHAR(255),
+    fecha_emision DATE NOT NULL,
+    fecha_vcto DATE,
+    moneda VARCHAR(5) DEFAULT 'PEN',
+    tipo_cambio NUMERIC(10, 3) DEFAULT 1.000,
+    base_imponible NUMERIC(14, 2) NOT NULL,
+    igv NUMERIC(14, 2) NOT NULL,
+    monto_total NUMERIC(14, 2) NOT NULL,
+    estado_cruce VARCHAR(30) DEFAULT 'COINCIDE', -- 'COINCIDE' | 'SOLO_EN_SUNAT' | 'SOLO_EN_SISTEMA' | 'DISCREPANCIA_MONTO' | 'EXCLUIDO'
+    transaccion_id INTEGER REFERENCES transacciones(id) ON DELETE SET NULL,
+    motivo_exclusion TEXT,
+    es_manual BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_sire_comp_propuesta_id ON sire_comprobantes(sire_propuesta_id);
+CREATE INDEX IF NOT EXISTS idx_sire_comp_cliente_id ON sire_comprobantes(cliente_id);
+CREATE INDEX IF NOT EXISTS idx_sire_comp_periodo ON sire_comprobantes(periodo);
+CREATE INDEX IF NOT EXISTS idx_sire_comp_emisor_ruc ON sire_comprobantes(emisor_ruc);
+
+-- 1.12 Tabla: declaraciones_mensuales (Cálculo de IGV, Renta Mensual, Proyección SUNAT y NPS)
+CREATE TABLE IF NOT EXISTS declaraciones_mensuales (
+    id SERIAL PRIMARY KEY,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    cliente_ruc VARCHAR(11) NOT NULL,
+    periodo VARCHAR(10) NOT NULL,
+    regimen_tributario VARCHAR(50) NOT NULL,
+    ventas_base NUMERIC(14, 2) DEFAULT 0,
+    ventas_igv NUMERIC(14, 2) DEFAULT 0,
+    compras_base NUMERIC(14, 2) DEFAULT 0,
+    compras_igv NUMERIC(14, 2) DEFAULT 0,
+    igv_determinado NUMERIC(14, 2) DEFAULT 0,
+    coeficiente_renta NUMERIC(6, 4) DEFAULT 0.0100,
+    renta_determinada NUMERIC(14, 2) DEFAULT 0,
+    total_tributo_pagar NUMERIC(14, 2) DEFAULT 0,
+    calculo_sunat_igv NUMERIC(14, 2),
+    calculo_sunat_renta NUMERIC(14, 2),
+    estado_coincidencia VARCHAR(30) DEFAULT 'COINCIDE', -- 'COINCIDE' | 'DISCREPANCIA' | 'PENDIENTE_CALCULO'
+    estado_declaracion VARCHAR(30) DEFAULT 'CALCULADO', -- 'CALCULADO' | 'DECLARADO' | 'CON_NPS' | 'COMPROBANTE_ENVIADO' | 'PAGADO'
+    numero_orden_dj VARCHAR(50),
+    nps VARCHAR(30),
+    fecha_limite_pago DATE,
+    constancia_url VARCHAR(255),
+    constancia_nombre VARCHAR(255),
+    comprobante_pago_archivo VARCHAR(255),
+    comprobante_pago_nombre VARCHAR(255),
+    comprobante_pago_url VARCHAR(500),
+    comprobante_pago_fecha TIMESTAMPTZ,
+    numero_operacion_pago VARCHAR(80),
+    monto_pagado NUMERIC(14, 2),
+    banco_pago VARCHAR(100),
+    pago_observacion TEXT,
+    pago_registrado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+    pago_registrado_fecha TIMESTAMPTZ,
+    notificado_cliente BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS constancia_nombre VARCHAR(255);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS comprobante_pago_archivo VARCHAR(255);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS comprobante_pago_nombre VARCHAR(255);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS comprobante_pago_url VARCHAR(500);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS comprobante_pago_fecha TIMESTAMPTZ;
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS numero_operacion_pago VARCHAR(80);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS monto_pagado NUMERIC(14, 2);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS banco_pago VARCHAR(100);
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS pago_observacion TEXT;
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS pago_registrado_por INTEGER;
+ALTER TABLE declaraciones_mensuales ADD COLUMN IF NOT EXISTS pago_registrado_fecha TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_decl_cliente_id ON declaraciones_mensuales(cliente_id);
+CREATE INDEX IF NOT EXISTS idx_decl_cliente_ruc ON declaraciones_mensuales(cliente_ruc);
+CREATE INDEX IF NOT EXISTS idx_decl_periodo ON declaraciones_mensuales(periodo);
+
+-- 1.13 Tabla: plame_periodos (Planilla Mensual de Pagos Formulario 0601)
+CREATE TABLE IF NOT EXISTS plame_periodos (
+    id SERIAL PRIMARY KEY,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    cliente_ruc VARCHAR(11) NOT NULL,
+    periodo VARCHAR(10) NOT NULL,
+    total_trabajadores INTEGER DEFAULT 0,
+    total_remuneracion NUMERIC(14, 2) DEFAULT 0,
+    total_essalud NUMERIC(14, 2) DEFAULT 0,
+    total_onp NUMERIC(14, 2) DEFAULT 0,
+    total_afp NUMERIC(14, 2) DEFAULT 0,
+    total_renta_5ta NUMERIC(14, 2) DEFAULT 0,
+    total_renta_4ta NUMERIC(14, 2) DEFAULT 0,
+    estado VARCHAR(30) DEFAULT 'BORRADOR', -- 'BORRADOR' | 'VALIDADO' | 'ARCHIVOS_GENERADOS' | 'DECLARADO'
+    nps_plame VARCHAR(30),
+    archivo_rem_url VARCHAR(255),
+    archivo_jor_url VARCHAR(255),
+    archivo_snl_url VARCHAR(255),
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_plame_per_cliente_id ON plame_periodos(cliente_id);
+CREATE INDEX IF NOT EXISTS idx_plame_per_cliente_ruc ON plame_periodos(cliente_ruc);
+CREATE INDEX IF NOT EXISTS idx_plame_per_periodo ON plame_periodos(periodo);
+
+-- 1.14 Tabla: plame_trabajadores (Trabajadores y cálculo de aportes y retenciones)
+CREATE TABLE IF NOT EXISTS plame_trabajadores (
+    id SERIAL PRIMARY KEY,
+    plame_periodo_id INTEGER NOT NULL REFERENCES plame_periodos(id) ON DELETE CASCADE,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    tipo_documento VARCHAR(5) DEFAULT '01', -- 01=DNI, 04=Carné Extranjería
+    numero_documento VARCHAR(15) NOT NULL,
+    nombres VARCHAR(100) NOT NULL,
+    apellidos VARCHAR(100) NOT NULL,
+    cargo VARCHAR(100),
+    fecha_ingreso DATE,
+    dias_laborados INTEGER DEFAULT 30,
+    horas_ordinarias INTEGER DEFAULT 240,
+    sueldo_base NUMERIC(10, 2) NOT NULL,
+    asignacion_familiar NUMERIC(10, 2) DEFAULT 0,
+    horas_extras NUMERIC(10, 2) DEFAULT 0,
+    total_remuneracion_bruta NUMERIC(10, 2) NOT NULL,
+    regimen_pensionario VARCHAR(20) DEFAULT 'ONP', -- 'ONP' | 'INTEGRA' | 'PRIMA' | 'PROFUTURO' | 'HABITAT'
+    descuento_pension NUMERIC(10, 2) DEFAULT 0,
+    retencion_renta_5ta NUMERIC(10, 2) DEFAULT 0,
+    neto_pagar NUMERIC(10, 2) NOT NULL,
+    aporte_essalud NUMERIC(10, 2) NOT NULL,
+    es_valido BOOLEAN DEFAULT TRUE,
+    error_validacion TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_plame_trab_periodo_id ON plame_trabajadores(plame_periodo_id);
+CREATE INDEX IF NOT EXISTS idx_plame_trab_cliente_id ON plame_trabajadores(cliente_id);
+
+-- 1.15 Tabla: cronogramas_sunat_oficial (Vencimientos oficiales extraídos del portal SUNAT)
+CREATE TABLE IF NOT EXISTS cronogramas_sunat_oficial (
+    id SERIAL PRIMARY KEY,
+    periodo VARCHAR(10) NOT NULL,
+    digito_grupo VARCHAR(30) NOT NULL,
+    digito_label VARCHAR(100) NOT NULL,
+    fecha_vencimiento DATE NOT NULL,
+    resolucion_sunat VARCHAR(255) NOT NULL,
+    fuente_oficial VARCHAR(255) DEFAULT 'Portal Institucional SUNAT / El Peruano',
+    url_oficial VARCHAR(500) DEFAULT 'https://orientacion.sunat.gob.pe/cronograma-de-obligaciones-mensuales',
+    estado VARCHAR(30) DEFAULT 'OFICIAL_PUBLICADO',
+    sincronizado_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (periodo, digito_grupo)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cronograma_sunat_periodo ON cronogramas_sunat_oficial(periodo);
+
+-- 1.16 Tabla: anios_fiscales (Datos maestros de ejercicios tributarios)
+CREATE TABLE IF NOT EXISTS anios_fiscales (
+    id SERIAL PRIMARY KEY,
+    anio INTEGER NOT NULL UNIQUE,
+    descripcion VARCHAR(255),
+    es_actual BOOLEAN DEFAULT FALSE,
+    activo BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_anios_fiscales_anio ON anios_fiscales(anio);
+CREATE INDEX IF NOT EXISTS idx_anios_fiscales_es_actual ON anios_fiscales(es_actual);
+
+-- 1.17 Tabla: periodos_fiscales (Datos maestros de periodos mensuales por año)
+CREATE TABLE IF NOT EXISTS periodos_fiscales (
+    id SERIAL PRIMARY KEY,
+    anio_id INTEGER REFERENCES anios_fiscales(id) ON DELETE CASCADE,
+    anio INTEGER NOT NULL,
+    mes INTEGER NOT NULL CHECK (mes BETWEEN 1 AND 12),
+    codigo VARCHAR(10) NOT NULL UNIQUE,
+    nombre VARCHAR(100) NOT NULL,
+    estado VARCHAR(20) DEFAULT 'ABIERTO' CHECK (estado IN ('ABIERTO', 'CERRADO')),
+    es_actual BOOLEAN DEFAULT FALSE,
+    fecha_inicio DATE,
+    fecha_fin DATE,
+    activo BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_codigo ON periodos_fiscales(codigo);
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_anio ON periodos_fiscales(anio);
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_es_actual ON periodos_fiscales(es_actual);
 
 -- ============================================================================
 -- 2. TRIGGERS Y FUNCIONES AUTOMATIZADAS
@@ -260,6 +519,31 @@ FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
 DROP TRIGGER IF EXISTS trg_actualizar_transacciones_updated_at ON transacciones;
 CREATE TRIGGER trg_actualizar_transacciones_updated_at
 BEFORE UPDATE ON transacciones
+FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trg_actualizar_sire_propuestas_updated_at ON sire_propuestas;
+CREATE TRIGGER trg_actualizar_sire_propuestas_updated_at
+BEFORE UPDATE ON sire_propuestas
+FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trg_actualizar_declaraciones_updated_at ON declaraciones_mensuales;
+CREATE TRIGGER trg_actualizar_declaraciones_updated_at
+BEFORE UPDATE ON declaraciones_mensuales
+FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trg_actualizar_plame_periodos_updated_at ON plame_periodos;
+CREATE TRIGGER trg_actualizar_plame_periodos_updated_at
+BEFORE UPDATE ON plame_periodos
+FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trg_actualizar_anios_fiscales_updated_at ON anios_fiscales;
+CREATE TRIGGER trg_actualizar_anios_fiscales_updated_at
+BEFORE UPDATE ON anios_fiscales
+FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
+
+DROP TRIGGER IF EXISTS trg_actualizar_periodos_fiscales_updated_at ON periodos_fiscales;
+CREATE TRIGGER trg_actualizar_periodos_fiscales_updated_at
+BEFORE UPDATE ON periodos_fiscales
 FOR EACH ROW EXECUTE FUNCTION actualizar_timestamp_updated_at();
 
 -- Auto-vinculación de mensajes WhatsApp con Clientes
@@ -369,9 +653,12 @@ ORDER BY u.ultimo_timestamp DESC;
 -- 4. POBLACIÓN CON DATOS INICIALES (SEED DATA)
 -- ============================================================================
 
-TRUNCATE TABLE whatsapp_mensajes, buzon_sol_mensajes, correos_recibidos, 
-               historial_auditoria, notificaciones, documentos_sustento, 
-               transacciones, clientes, usuarios RESTART IDENTITY CASCADE;
+TRUNCATE TABLE cronogramas_sunat_oficial, plame_trabajadores, plame_periodos,
+               declaraciones_mensuales, sire_comprobantes, sire_propuestas,
+               periodos_fiscales, anios_fiscales, whatsapp_mensajes,
+               buzon_sol_mensajes, correos_recibidos, historial_auditoria,
+               notificaciones, documentos_sustento, transacciones,
+               clientes, usuarios RESTART IDENTITY CASCADE;
 
 -- Usuarios
 INSERT INTO usuarios (id, nombre, email, password_hash, rol, ruc, empresa_nombre, telefono, activo)
@@ -467,6 +754,62 @@ INSERT INTO whatsapp_mensajes (
  'Hola Rosa, por favor confirmar el envío del voucher bancario por la compra de Aceros Arequipa de S/ 9,400.00.', 
  'DELIVERED', TRUE, CURRENT_TIMESTAMP - INTERVAL '4 hours');
 
+-- Años Fiscales (Datos Maestros)
+INSERT INTO anios_fiscales (anio, descripcion, es_actual, activo)
+VALUES
+(2024, 'Ejercicio Fiscal 2024', FALSE, TRUE),
+(2025, 'Ejercicio Fiscal 2025', FALSE, TRUE),
+(2026, 'Ejercicio Fiscal 2026', TRUE, TRUE),
+(2027, 'Ejercicio Fiscal 2027', FALSE, TRUE)
+ON CONFLICT (anio) DO UPDATE SET
+    descripcion = EXCLUDED.descripcion,
+    es_actual = EXCLUDED.es_actual,
+    activo = EXCLUDED.activo;
+
+-- Periodos Fiscales (Datos Maestros 2025 y 2026)
+INSERT INTO periodos_fiscales (anio_id, anio, mes, codigo, nombre, estado, es_actual, fecha_inicio, fecha_fin, activo)
+SELECT
+    a.id,
+    v.anio,
+    v.mes,
+    v.codigo,
+    v.nombre,
+    v.estado,
+    v.es_actual,
+    make_date(v.anio, v.mes, 1),
+    (make_date(v.anio, v.mes, 1) + INTERVAL '1 month - 1 day')::DATE,
+    TRUE
+FROM (VALUES
+    (2025,  1, '2025-01', 'Enero 2025',      'CERRADO', FALSE),
+    (2025,  2, '2025-02', 'Febrero 2025',    'CERRADO', FALSE),
+    (2025,  3, '2025-03', 'Marzo 2025',      'CERRADO', FALSE),
+    (2025,  4, '2025-04', 'Abril 2025',      'CERRADO', FALSE),
+    (2025,  5, '2025-05', 'Mayo 2025',       'CERRADO', FALSE),
+    (2025,  6, '2025-06', 'Junio 2025',      'CERRADO', FALSE),
+    (2025,  7, '2025-07', 'Julio 2025',      'CERRADO', FALSE),
+    (2025,  8, '2025-08', 'Agosto 2025',     'CERRADO', FALSE),
+    (2025,  9, '2025-09', 'Setiembre 2025',  'CERRADO', FALSE),
+    (2025, 10, '2025-10', 'Octubre 2025',    'CERRADO', FALSE),
+    (2025, 11, '2025-11', 'Noviembre 2025',  'CERRADO', FALSE),
+    (2025, 12, '2025-12', 'Diciembre 2025',  'CERRADO', FALSE),
+    (2026,  1, '2026-01', 'Enero 2026',      'CERRADO', FALSE),
+    (2026,  2, '2026-02', 'Febrero 2026',    'CERRADO', FALSE),
+    (2026,  3, '2026-03', 'Marzo 2026',      'CERRADO', FALSE),
+    (2026,  4, '2026-04', 'Abril 2026',      'CERRADO', FALSE),
+    (2026,  5, '2026-05', 'Mayo 2026',       'CERRADO', FALSE),
+    (2026,  6, '2026-06', 'Junio 2026',      'CERRADO', FALSE),
+    (2026,  7, '2026-07', 'Julio 2026',      'CERRADO', FALSE),
+    (2026,  8, '2026-08', 'Agosto 2026',     'ABIERTO', TRUE),
+    (2026,  9, '2026-09', 'Setiembre 2026',  'ABIERTO', FALSE),
+    (2026, 10, '2026-10', 'Octubre 2026',    'ABIERTO', FALSE),
+    (2026, 11, '2026-11', 'Noviembre 2026',  'ABIERTO', FALSE),
+    (2026, 12, '2026-12', 'Diciembre 2026',  'ABIERTO', FALSE)
+) AS v(anio, mes, codigo, nombre, estado, es_actual)
+JOIN anios_fiscales a ON a.anio = v.anio
+ON CONFLICT (codigo) DO UPDATE SET
+    estado = EXCLUDED.estado,
+    es_actual = EXCLUDED.es_actual;
+
 -- Confirmación final
 SELECT 
     'Base de datos PostgreSQL configurada y poblada exitosamente' AS estado,
@@ -475,4 +818,6 @@ SELECT
     (SELECT COUNT(*) FROM clientes) AS clientes_creados,
     (SELECT COUNT(*) FROM transacciones) AS transacciones_creadas,
     (SELECT COUNT(*) FROM buzon_sol_mensajes) AS avisos_sunat,
-    (SELECT COUNT(*) FROM whatsapp_mensajes) AS chats_whatsapp;
+    (SELECT COUNT(*) FROM whatsapp_mensajes) AS chats_whatsapp,
+    (SELECT COUNT(*) FROM anios_fiscales) AS anios_fiscales,
+    (SELECT COUNT(*) FROM periodos_fiscales) AS periodos_fiscales;

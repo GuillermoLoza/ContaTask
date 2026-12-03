@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getAllClientes,
+  getClientesActivos,
   getClienteById,
   createCliente,
   updateCliente,
@@ -13,6 +14,10 @@ const router = Router();
 
 // El contador puede ver todos los clientes y registrar nuevos
 router.get('/', authenticateToken, requireRole('CONTADOR'), getAllClientes);
+
+// Listar únicamente clientes activos
+router.get('/activos', authenticateToken, requireRole('CONTADOR'), getClientesActivos);
+
 router.post('/', authenticateToken, requireRole('CONTADOR'), createCliente);
 
 // Actualizar información completa de cliente

@@ -24,6 +24,7 @@ export class SunatController {
         usuario_sol: cliente.usuario_sol || '',
         tiene_clave_sol: Boolean(cliente.clave_sol && cliente.clave_sol.trim().length > 0),
         sunat_client_id: cliente.sunat_client_id || '',
+        tiene_sunat_client_secret: Boolean(cliente.sunat_client_secret && cliente.sunat_client_secret.trim().length > 0),
         sunat_estado_conexion: cliente.sunat_estado_conexion || 'NO_CONFIGURADO',
         sunat_token_expires_at: cliente.sunat_token_expires_at,
         sunat_ultimo_acceso: cliente.sunat_ultimo_acceso,
@@ -52,25 +53,28 @@ export class SunatController {
         return ResponseView.error(res, 'El campo Usuario SOL es obligatorio.', 400);
       }
 
-      if (clave_sol !== undefined && (!clave_sol || clave_sol.trim().length < 4)) {
+      // Validar clave_sol solo si se proporciona una nueva (si viene vacía y ya tiene clave, se mantiene)
+      if (clave_sol !== undefined && clave_sol !== null && clave_sol.trim().length > 0 && clave_sol.trim().length < 4) {
         return ResponseView.error(res, 'La Clave SOL debe tener al menos 4 caracteres.', 400);
       }
 
       const updated = await Cliente.updateSunatCredentials(clienteId, {
         usuario_sol,
-        clave_sol: clave_sol || undefined,
-        sunat_client_id,
-        sunat_client_secret
+        clave_sol: (clave_sol && clave_sol.trim().length > 0) ? clave_sol : undefined,
+        sunat_client_id: sunat_client_id !== undefined ? sunat_client_id : undefined,
+        sunat_client_secret: (sunat_client_secret && sunat_client_secret.trim().length > 0) ? sunat_client_secret : undefined
       });
 
       return ResponseView.success(res, {
-        message: 'Credenciales SOL registradas correctamente.',
+        message: 'Credenciales SOL y API SUNAT actualizadas correctamente para este cliente.',
         cliente: {
           id: updated.id,
           ruc: updated.ruc,
           razon_social: updated.razon_social,
           usuario_sol: updated.usuario_sol,
           tiene_clave_sol: Boolean(updated.clave_sol),
+          sunat_client_id: updated.sunat_client_id || '',
+          tiene_sunat_client_secret: Boolean(updated.sunat_client_secret),
           sunat_estado_conexion: updated.sunat_estado_conexion
         }
       });

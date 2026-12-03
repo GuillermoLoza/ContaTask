@@ -1,11 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { db } from '../config/database.js';
+import { config } from '../config/env.js';
 import { SunatService } from './sunat.service.js';
 import { SunatSireApiClient } from './sire-api.client.js';
+import { CronogramaService } from './cronograma.service.js';
 import { whatsappService } from './whatsapp.service.js';
 import { emailService } from './email.service.js';
 
 /**
- * Normaliza cualquier formato de fecha a string ISO 'YYYY-MM-DD' para compatibilidad con PostgreSQL DATE
+ * Normaliza cualquier formato de fecha a string ISO 'YYYY-MM-DD' para compatibilidad con PostgreSQL DATE.
+ * Soporta Date, ISO ('YYYY-MM-DD' / 'YYYY-MM-DDTHH:mm:ss') y formato peruano SUNAT ('DD/MM/YYYY').
  */
 function formatearFechaIso(fecha, fallback = '2026-08-01') {
   if (!fecha) return fallback;
@@ -13,12 +18,47 @@ function formatearFechaIso(fecha, fallback = '2026-08-01') {
     if (isNaN(fecha.getTime())) return fallback;
     return fecha.toISOString().split('T')[0];
   }
-  const str = String(fecha);
-  if (str.includes('T')) return str.split('T')[0];
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  const parsed = new Date(fecha);
+  const str = String(fecha).trim();
+  if (!str) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  // Formato DD/MM/YYYY o DD-MM-YYYY usado por SUNAT
+  const matchLatam = str.match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
+  if (matchLatam) {
+    const [, dd, mm, yyyy] = matchLatam;
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  const parsed = new Date(str);
   if (!isNaN(parsed.getTime())) return parsed.toISOString().split('T')[0];
   return fallback;
+}
+
+/**
+ * Construye una fecha válida 'YYYY-MM-DD' dentro de un periodo 'YYYY-MM',
+ * ajustando el día al último día real del mes (ej. Febrero 28/29 en lugar de 30).
+ */
+function fechaEnPeriodo(periodo, diaDeseado = 28) {
+  const [anioStr, mesStr] = String(periodo || '2026-08').split('-');
+  const anio = parseInt(anioStr, 10) || 2026;
+  const mes = parseInt(mesStr, 10) || 1;
+  const ultimoDia = new Date(anio, mes, 0).getDate();
+  const diaFinal = Math.min(Math.max(1, Number(diaDeseado) || 1), ultimoDia);
+  return `${anio}-${String(mes).padStart(2, '0')}-${String(diaFinal).padStart(2, '0')}`;
+}
+
+/**
+ * Detecta si un token almacenado corresponde al JWT interno de respaldo de ContaTask
+ * (para evitar enviarlo como si fuera un Access Token OAuth 2.0 oficial de SUNAT).
+ */
+function esTokenInternoContaTask(token) {
+  if (!token || typeof token !== 'string') return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return Boolean(payload?.autenticado_at && payload?.usuario_sol && String(payload?.scope || '').includes('sunat:sire:consulta'));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -35,16 +75,20 @@ function formatearFechaIso(fecha, fallback = '2026-08-01') {
 export class SireService {
 
   /**
-   * Obtiene o inicializa la propuesta de SIRE (RVIE o RCE) para un cliente y periodo
+   * Obtiene la propuesta SIRE (RVIE o RCE) almacenada para un cliente y periodo.
+   * No genera ni inserta datos simulados cuando aún no se ha extraído de SUNAT.
    */
   static async getPropuesta(clienteId, periodo, tipoRegistro = 'RCE') {
-    let propuesta = await db('sire_propuestas')
+    const propuesta = await db('sire_propuestas')
       .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
       .first();
 
     if (!propuesta) {
-      // Extraer e inicializar automáticamente
-      propuesta = await this.extraerPropuestaSire(clienteId, periodo, tipoRegistro);
+      return {
+        propuesta: null,
+        comprobantes: [],
+        metricas: this.calcularMetricas([])
+      };
     }
 
     const comprobantes = await db('sire_comprobantes')
@@ -55,6 +99,35 @@ export class SireService {
       propuesta,
       comprobantes,
       metricas: this.calcularMetricas(comprobantes)
+    };
+  }
+
+  /**
+   * Calcula las métricas de conciliación y totales tributarios de los comprobantes de una propuesta SIRE
+   */
+  static calcularMetricas(comprobantes = []) {
+    const total = comprobantes.length;
+    const coincidentes = comprobantes.filter(c => c.estado_cruce === 'COINCIDE').length;
+    const soloSunat = comprobantes.filter(c => c.estado_cruce === 'SOLO_EN_SUNAT').length;
+    const soloSistema = comprobantes.filter(c => c.estado_cruce === 'SOLO_EN_SISTEMA').length;
+    const discrepancias = comprobantes.filter(c => c.estado_cruce === 'DISCREPANCIA_MONTO').length;
+    const excluidos = comprobantes.filter(c => c.estado_cruce === 'EXCLUIDO').length;
+    const aceptados = comprobantes.filter(c => c.estado_cruce !== 'EXCLUIDO');
+
+    const baseAceptada = Math.round(aceptados.reduce((acc, c) => acc + Number(c.base_imponible || 0), 0) * 100) / 100;
+    const igvAceptado = Math.round(aceptados.reduce((acc, c) => acc + Number(c.igv || 0), 0) * 100) / 100;
+    const porcentajeCoincidencia = total > 0 ? Math.round((coincidentes / total) * 100) : 0;
+
+    return {
+      total,
+      coincidentes,
+      soloSunat,
+      soloSistema,
+      discrepancias,
+      excluidos,
+      baseAceptada,
+      igvAceptado,
+      porcentajeCoincidencia
     };
   }
 
@@ -119,8 +192,8 @@ export class SireService {
         numero: c.numero,
         emisor_ruc: c.emisor_ruc,
         emisor_razon_social: c.emisor_razon_social,
-        fecha_emision: formatearFechaIso(c.fecha_emision, `${periodo}-10`),
-        fecha_vcto: c.fecha_vcto ? formatearFechaIso(c.fecha_vcto, `${periodo}-28`) : null,
+        fecha_emision: formatearFechaIso(c.fecha_emision, fechaEnPeriodo(periodo, 10)),
+        fecha_vcto: c.fecha_vcto ? formatearFechaIso(c.fecha_vcto, fechaEnPeriodo(periodo, 28)) : null,
         moneda: c.moneda,
         tipo_cambio: c.tipo_cambio || 1.000,
         base_imponible: c.base_imponible,
@@ -150,8 +223,8 @@ export class SireService {
           numero: partesNumero[1] || '00000001',
           emisor_ruc: trx.emisor_ruc || (tipoRegistro === 'RVIE' ? cliente.ruc : '20100012345'),
           emisor_razon_social: trx.emisor_razon_social || (tipoRegistro === 'RVIE' ? cliente.razon_social : 'PROVEEDOR LOCAL'),
-          fecha_emision: formatearFechaIso(trx.fecha_emision, `${periodo}-10`),
-          fecha_vcto: `${periodo}-28`,
+          fecha_emision: formatearFechaIso(trx.fecha_emision, fechaEnPeriodo(periodo, 10)),
+          fecha_vcto: fechaEnPeriodo(periodo, 28),
           moneda: trx.moneda || 'PEN',
           tipo_cambio: 1.000,
           base_imponible: baseImp > 0 ? baseImp : trx.monto_total,
@@ -170,123 +243,244 @@ export class SireService {
   }
 
   /**
-   * RF-T01: Extrae e importa la propuesta oficial de compras o ventas desde la API SUNAT SIRE
-   * Si no se configuran credenciales o SUNAT no responde, aplica modo asistido con transacciones internas.
+   * RF-T01: Extrae e importa la propuesta oficial de compras o ventas directamente desde la API SUNAT SIRE.
+   * Sin simulaciones ni datos de prueba: exige credenciales API/SOL válidas y retorna/propaga la respuesta real de SUNAT.
+   */
+  /**
+   * Ejecuta una llamada contra la API SUNAT SIRE administrando el token OAuth 2.0
+   * y reintentando automáticamente una vez si SUNAT devuelve HTTP 401.
+   */
+  static async ejecutarConTokenSunat(cliente, fn, { forzarNuevoToken = false } = {}) {
+    let token = cliente.sunat_token;
+    const tokenValido = Boolean(
+      token &&
+      !esTokenInternoContaTask(token) &&
+      cliente.sunat_token_expires_at &&
+      new Date(cliente.sunat_token_expires_at) > new Date(Date.now() + 60000)
+    );
+
+    const renovarToken = async () => {
+      const authRes = await SunatSireApiClient.solicitarToken({
+        clientId: cliente.sunat_client_id,
+        clientSecret: cliente.sunat_client_secret,
+        ruc: cliente.ruc,
+        usuarioSol: cliente.usuario_sol,
+        claveSol: cliente.clave_sol
+      });
+      await db('clientes').where({ id: cliente.id }).update({
+        sunat_token: authRes.accessToken,
+        sunat_token_expires_at: authRes.expiresAt,
+        sunat_estado_conexion: 'CONECTADO',
+        sunat_ultimo_acceso: new Date(),
+        sunat_ultimo_error: null
+      });
+      return authRes.accessToken;
+    };
+
+    if (forzarNuevoToken || !tokenValido) {
+      token = await renovarToken();
+    }
+    try {
+      return await fn(token, renovarToken);
+    } catch (firstErr) {
+      if (firstErr?.status === 401) {
+        token = await renovarToken();
+        try {
+          return await fn(token, renovarToken);
+        } catch (retryErr) {
+          await db('clientes').where({ id: cliente.id }).update({
+            sunat_ultimo_error: retryErr.message
+          });
+          throw retryErr;
+        }
+      }
+      await db('clientes').where({ id: cliente.id }).update({
+        sunat_ultimo_error: firstErr.message
+      });
+      throw firstErr;
+    }
+  }
+
+  /**
+   * RF-T01: Flujo completo oficial SUNAT SIRE (Manual Compras v22):
+   * 1) 5.34 Descargar propuesta -> obtiene numTicket
+   * 2) 5.31 Consultar estado ticket -> espera estado Terminado y nomArchivoReporte
+   * 3) 5.32 Descargar archivo -> descarga ZIP/TXT/CSV real desde SUNAT y parsea comprobantes
    */
   static async extraerPropuestaSire(clienteId, periodo, tipoRegistro = 'RCE', opciones = {}) {
     const cliente = await db('clientes').where({ id: clienteId }).first();
-    if (!cliente) throw new Error('Cliente MYPE no encontrado');
+    if (!cliente) {
+      const err = new Error('Cliente MYPE no encontrado');
+      err.status = 404;
+      throw err;
+    }
 
-    // Limpiar propuestas previas no consolidadas
+    const faltantes = [];
+    if (!cliente.sunat_client_id) faltantes.push('sunat_client_id');
+    if (!cliente.sunat_client_secret) faltantes.push('sunat_client_secret');
+    if (!cliente.usuario_sol) faltantes.push('usuario_sol');
+    if (!cliente.clave_sol) faltantes.push('clave_sol');
+
+    if (faltantes.length > 0) {
+      const err = new Error(
+        `El cliente ${cliente.razon_social} (RUC ${cliente.ruc}) no tiene configuradas sus credenciales API/SOL (${faltantes.join(', ')}). Regístrelas para consultar la API oficial de SUNAT SIRE.`
+      );
+      err.status = 400;
+      err.data = { faltantes, ruc: cliente.ruc };
+      throw err;
+    }
+
+    const ambiente = opciones.ambiente || 'prod';
+    const parametrosDescarga = {
+      periodo,
+      tipoRegistro,
+      codTipoArchivo: opciones.codTipoArchivo ?? '0',
+      codOrigenEnvio: opciones.codOrigenEnvio ?? '2',
+      fecEmisionIni: opciones.fecEmisionIni,
+      fecEmisionFin: opciones.fecEmisionFin,
+      codTipoCDP: opciones.codTipoCDP,
+      numSerieCDP: opciones.numSerieCDP,
+      numCDP: opciones.numCDP,
+      codInconsistencia: opciones.codInconsistencia,
+      codCar: opciones.codCar,
+      numDocAdquiriente: opciones.numDocAdquiriente,
+      mtoDesde: opciones.mtoDesde,
+      mtoHasta: opciones.mtoHasta,
+      ambiente
+    };
+
+    const { resTicket, resEstado, resArchivo } = await this.ejecutarConTokenSunat(
+      cliente,
+      async (token) => {
+        // Paso 1 (5.34): Solicitar generación del archivo de propuesta -> numTicket
+        const ticketRes = await SunatSireApiClient.solicitarTicketPropuesta({
+          token,
+          ...parametrosDescarga
+        });
+
+        let estadoRes = null;
+        let archivoRes = null;
+        console.log('ticketRes', ticketRes)
+        if (ticketRes.numTicket) {
+          // Paso 2 (5.31): Consultar estado del ticket hasta obtener nomArchivoReporte
+          const maxIntentos = 5;
+          for (let intento = 0; intento < maxIntentos; intento++) {
+            if (intento > 0) {
+              await new Promise(resolve => setTimeout(resolve, 1200));
+            }
+            estadoRes = await SunatSireApiClient.consultarEstadoTicket({
+              token,
+              periodo,
+              numTicket: ticketRes.numTicket,
+              ambiente
+            });
+            console.log('estadoRes', estadoRes)
+            const terminado = estadoRes.codEstado === '06' ||
+              String(estadoRes.desEstado || '').toLowerCase().includes('terminado');
+            const rechazado = String(estadoRes.desEstado || '').toLowerCase().includes('error') ||
+              String(estadoRes.desEstado || '').toLowerCase().includes('rechaz');
+
+            if (estadoRes.nomArchivoReporte || (terminado && estadoRes.archivosReporte?.length > 0) || rechazado) {
+              break;
+            }
+          }
+
+          // Paso 3 (5.32): Descargar el archivo ZIP/TXT/CSV real desde el fileserver SUNAT
+          const primerArchivo = estadoRes?.archivosReporte?.[0];
+          console.log('primerArchivo', primerArchivo)
+          if (primerArchivo?.nomArchivoReporte) {
+            archivoRes = await SunatSireApiClient.descargarArchivoTicket({
+              token,
+              nomArchivoReporte: primerArchivo.nomArchivoReporte,
+              codTipoArchivoReporte: primerArchivo.codTipoArchivoReporte ?? '00',
+              codLibro: estadoRes?.codLibro || (String(tipoRegistro).toUpperCase() === 'RVIE' ? '140000' : '080000'),
+              tipoRegistro,
+              perTributario: estadoRes?.perTributario || periodo,
+              codProceso: estadoRes?.codProceso || '10',
+              numTicket: estadoRes?.numTicket || ticketRes.numTicket,
+              ambiente
+            });
+          }
+          console.log('archivoRes', archivoRes)
+        }
+
+        return { resTicket: ticketRes, resEstado: estadoRes, resArchivo: archivoRes };
+      },
+      { forzarNuevoToken: Boolean(opciones.forzarApi) }
+    );
+
+    const comprobantesOficiales = [];
+    for (const fileItem of (resArchivo?.extractedFiles || [])) {
+      const parsed = SunatSireApiClient.parsearArchivoPropuestaSire(fileItem.content, {
+        tipoRegistro,
+        clienteRuc: cliente.ruc,
+        defaultPeriodo: periodo
+      });
+      comprobantesOficiales.push(...parsed);
+    }
+
+    const origenDatos = 'API_SUNAT_OFICIAL';
+    const ticketSunat = resTicket.numTicket || null;
+    const apiDiagnostico = resArchivo
+      ? `HTTP ${resArchivo.statusHttp || 200} desde ${resArchivo.urlConsultada}. Archivo: ${resArchivo.filename} (${comprobantesOficiales.length} comprobantes).`
+      : `HTTP ${resTicket.statusHttp || 200} desde ${resTicket.urlConsultada}. Ticket: ${ticketSunat || 'N/A'} (Estado: ${resEstado?.desEstado || 'En proceso'}).`;
+
+    // Reutilizar o crear registro maestro de la propuesta (preservando comprobantes manuales)
+    const propuestaExistente = await db('sire_propuestas')
+      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
+      .first();
+
+    let propuestaId;
+    if (propuestaExistente) {
+      propuestaId = propuestaExistente.id;
+      await db('sire_propuestas')
+        .where({ id: propuestaId })
+        .update({
+          cliente_ruc: cliente.ruc,
+          estado: 'PROPUESTA_SUNAT',
+          ticket_sunat: ticketSunat,
+          origen_datos: origenDatos,
+          api_diagnostico: apiDiagnostico,
+          updated_at: new Date()
+        });
+    } else {
+      const [propuestaIdRes] = await db('sire_propuestas').insert({
+        cliente_id: clienteId,
+        cliente_ruc: cliente.ruc,
+        periodo: periodo,
+        tipo_registro: tipoRegistro,
+        estado: 'PROPUESTA_SUNAT',
+        ticket_sunat: ticketSunat,
+        origen_datos: origenDatos,
+        api_diagnostico: apiDiagnostico,
+        created_at: new Date(),
+        updated_at: new Date()
+      }).returning('id');
+      propuestaId = typeof propuestaIdRes === 'object' ? propuestaIdRes.id : propuestaIdRes;
+    }
+
+    // Limpiar comprobantes automáticos previos y re-vincular manuales a la propuesta
     await db('sire_comprobantes')
       .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro, es_manual: false })
       .del();
 
-    await db('sire_propuestas')
-      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
-      .del();
+    await db('sire_comprobantes')
+      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro, es_manual: true })
+      .update({ sire_propuesta_id: propuestaId });
 
-    // Obtener transacciones internas de ContaTask para este periodo y tipo
-    const transaccionesInternas = await db('transacciones')
-      .where({ cliente_id: clienteId, periodo })
-      .andWhere(function() {
-        if (tipoRegistro === 'RCE') {
-          this.whereIn('tipo_operacion', ['COMPRA', 'GASTO_BANCARIZADO', 'SERVICIO']);
-        } else {
-          this.whereIn('tipo_operacion', ['VENTA', 'INGRESO']);
-        }
-      });
-
-    let origenDatos = 'CRUCE_INTERNO';
-    let apiDiagnostico = null;
-    let ticketSunat = `TK-${Date.now().toString().slice(-8)}`;
-    let comprobantesOficiales = null;
-
-    // Verificar si el cliente cuenta con credenciales para la API Oficial de SUNAT
-    const tieneCredencialesApi = Boolean(
-      cliente.sunat_client_id &&
-      cliente.sunat_client_secret &&
-      cliente.usuario_sol &&
-      cliente.clave_sol
-    );
-
-    if (tieneCredencialesApi) {
-      try {
-        // 1. Obtener token OAuth2 oficial (usar existente si aún es válido)
-        let token = cliente.sunat_token;
-        const tokenValido = cliente.sunat_token_expires_at && new Date(cliente.sunat_token_expires_at) > new Date(Date.now() + 60000);
-
-        if (!token || !tokenValido) {
-          const authRes = await SunatSireApiClient.solicitarToken({
-            clientId: cliente.sunat_client_id,
-            clientSecret: cliente.sunat_client_secret,
-            ruc: cliente.ruc,
-            usuarioSol: cliente.usuario_sol,
-            claveSol: cliente.clave_sol
-          });
-
-          token = authRes.accessToken;
-          await db('clientes').where({ id: cliente.id }).update({
-            sunat_token: authRes.accessToken,
-            sunat_token_expires_at: authRes.expiresAt,
-            sunat_estado_conexion: 'CONECTADO',
-            sunat_ultimo_acceso: new Date(),
-            sunat_ultimo_error: null
-          });
-        }
-
-        // 2. Consultar propuesta oficial desde el servicio Web API de SUNAT
-        const resApi = await SunatSireApiClient.consultarPropuestaComprobantes({
-          token,
-          periodo,
-          tipoRegistro,
-          ambiente: opciones.ambiente || 'prod'
+    // Si SUNAT devolvió el archivo y tiene comprobantes, cruzar contra transacciones internas e insertar
+    if (resArchivo && comprobantesOficiales.length > 0) {
+      const transaccionesInternas = await db('transacciones')
+        .where({ cliente_id: clienteId, periodo })
+        .andWhere(function () {
+          if (tipoRegistro === 'RCE') {
+            this.whereIn('tipo_operacion', ['COMPRA', 'GASTO_BANCARIZADO', 'SERVICIO']);
+          } else {
+            this.whereIn('tipo_operacion', ['VENTA', 'INGRESO']);
+          }
         });
 
-        if (resApi.success && Array.isArray(resApi.comprobantes)) {
-          comprobantesOficiales = resApi.comprobantes.map(item =>
-            SunatSireApiClient.normalizarComprobante(item, {
-              tipoRegistro,
-              clienteRuc: cliente.ruc,
-              defaultPeriodo: periodo
-            })
-          );
-          origenDatos = 'API_SUNAT_OFICIAL';
-          ticketSunat = `SUNAT-${tipoRegistro}-${periodo.replace(/\D/g, '')}-${Date.now().toString().slice(-6)}`;
-          apiDiagnostico = `Conexión oficial con API SUNAT SIRE exitosa. Se obtuvieron ${comprobantesOficiales.length} comprobantes del servicio web.`;
-        }
-      } catch (apiErr) {
-        console.warn(`[SIRE API] Consulta a API oficial de SUNAT no disponible: ${apiErr.message}`);
-        apiDiagnostico = `Aviso API SUNAT (${apiErr.status || 'Red'}): ${apiErr.message}. Se activó respaldo asistido con transacciones internas.`;
-        origenDatos = 'CRUCE_INTERNO';
-      }
-    } else {
-      apiDiagnostico = 'Modo Asistido: Para consultar directamente el servicio web de SUNAT, configure Client ID y Clave SOL en Gestión de Clientes.';
-      origenDatos = 'CRUCE_INTERNO';
-    }
-
-    // 1. Crear registro maestro de la propuesta
-    const [propuestaIdRes] = await db('sire_propuestas').insert({
-      cliente_id: clienteId,
-      cliente_ruc: cliente.ruc,
-      periodo: periodo,
-      tipo_registro: tipoRegistro,
-      estado: 'PROPUESTA_SUNAT',
-      ticket_sunat: ticketSunat,
-      origen_datos: origenDatos,
-      api_diagnostico: apiDiagnostico,
-      created_at: new Date(),
-      updated_at: new Date()
-    }).returning('id');
-
-    const propuestaId = typeof propuestaIdRes === 'object' ? propuestaIdRes.id : propuestaIdRes;
-
-    // 2. Procesar comprobantes:
-    let comprobantesAInsertar = [];
-
-    if (comprobantesOficiales && comprobantesOficiales.length > 0) {
-      // Cruzar comprobantes de la API oficial contra transacciones de ContaTask
-      comprobantesAInsertar = this.cruceConTransacciones(
+      const comprobantesAInsertar = this.cruceConTransacciones(
         comprobantesOficiales,
         transaccionesInternas,
         cliente,
@@ -294,119 +488,58 @@ export class SireService {
         tipoRegistro,
         propuestaId
       );
-    } else {
-      // Modo Asistido: Cruzar transacciones internas y agregar casos representativos de Perú
-      for (const trx of transaccionesInternas) {
-        const baseImp = Number(trx.monto_total) - Number(trx.monto_igv);
-        comprobantesAInsertar.push({
-          sire_propuesta_id: propuestaId,
-          cliente_id: clienteId,
-          periodo: periodo,
-          tipo_registro: tipoRegistro,
-          tipo_comprobante: trx.comprobante_tipo === 'FACTURA' ? '01' : (trx.comprobante_tipo === 'BOLETA' ? '03' : '02'),
-          serie: trx.numero_comprobante ? trx.numero_comprobante.split('-')[0] : 'F001',
-          numero: trx.numero_comprobante ? trx.numero_comprobante.split('-')[1] || '0001' : '00000001',
-          emisor_ruc: trx.emisor_ruc || '20100012345',
-          emisor_razon_social: trx.emisor_razon_social || 'Proveedor SUNAT S.A.',
-          fecha_emision: formatearFechaIso(trx.fecha_emision, `${periodo}-10`),
-          fecha_vcto: `${periodo}-28`,
-          moneda: trx.moneda || 'PEN',
-          tipo_cambio: 1.000,
-          base_imponible: baseImp > 0 ? baseImp : trx.monto_total,
-          igv: Number(trx.monto_igv) || 0,
-          monto_total: Number(trx.monto_total),
-          estado_cruce: 'COINCIDE',
-          transaccion_id: trx.id,
-          es_manual: false,
-          created_at: new Date()
-        });
+
+      if (comprobantesAInsertar.length > 0) {
+        await db('sire_comprobantes').insert(comprobantesAInsertar);
       }
-
-      // Casos típicos para MYPEs peruanas en modo asistido
-      if (tipoRegistro === 'RCE') {
-        // Caso A: Comprobante en SUNAT pero NO registrado por el cliente (ej. Sodimac)
-        comprobantesAInsertar.push({
-          sire_propuesta_id: propuestaId,
-          cliente_id: clienteId,
-          periodo: periodo,
-          tipo_registro: 'RCE',
-          tipo_comprobante: '01',
-          serie: 'E001',
-          numero: '00004921',
-          emisor_ruc: '20551982731',
-          emisor_razon_social: 'Sodimac Perú S.A.',
-          fecha_emision: `${periodo}-14`,
-          fecha_vcto: `${periodo}-30`,
-          moneda: 'PEN',
-          tipo_cambio: 1.000,
-          base_imponible: 850.00,
-          igv: 153.00,
-          monto_total: 1003.00,
-          estado_cruce: 'SOLO_EN_SUNAT',
-          transaccion_id: null,
-          es_manual: false,
-          created_at: new Date()
-        });
-
-        // Caso B: Gasto no deducible Art. 44 LIR (ej. supermercado)
-        comprobantesAInsertar.push({
-          sire_propuesta_id: propuestaId,
-          cliente_id: clienteId,
-          periodo: periodo,
-          tipo_registro: 'RCE',
-          tipo_comprobante: '01',
-          serie: 'F120',
-          numero: '00084729',
-          emisor_ruc: '20100070970',
-          emisor_razon_social: 'Supermercados Peruanos S.A. (Plaza Vea)',
-          fecha_emision: `${periodo}-18`,
-          fecha_vcto: `${periodo}-20`,
-          moneda: 'PEN',
-          tipo_cambio: 1.000,
-          base_imponible: 420.00,
-          igv: 75.60,
-          monto_total: 495.60,
-          estado_cruce: 'EXCLUIDO',
-          motivo_exclusion: 'Compra personal de alimentos ajena al giro de la empresa (No deducible Art. 44 LIR)',
-          transaccion_id: null,
-          es_manual: false,
-          created_at: new Date()
-        });
-      } else {
-        // RVIE (Ventas)
-        comprobantesAInsertar.push({
-          sire_propuesta_id: propuestaId,
-          cliente_id: clienteId,
-          periodo: periodo,
-          tipo_registro: 'RVIE',
-          tipo_comprobante: '01',
-          serie: 'F001',
-          numero: '00001092',
-          emisor_ruc: cliente.ruc,
-          emisor_razon_social: cliente.razon_social,
-          fecha_emision: `${periodo}-05`,
-          fecha_vcto: `${periodo}-20`,
-          moneda: 'PEN',
-          tipo_cambio: 1.000,
-          base_imponible: 12500.00,
-          igv: 2250.00,
-          monto_total: 14750.00,
-          estado_cruce: 'COINCIDE',
-          transaccion_id: null,
-          es_manual: false,
-          created_at: new Date()
-        });
-      }
-    }
-
-    if (comprobantesAInsertar.length > 0) {
-      await db('sire_comprobantes').insert(comprobantesAInsertar);
     }
 
     // Actualizar totales maestros en la propuesta
     await this.recalcularTotalesPropuesta(propuestaId);
 
-    return db('sire_propuestas').where({ id: propuestaId }).first();
+    const propuesta = await db('sire_propuestas').where({ id: propuestaId }).first();
+    return {
+      propuesta,
+      numTicket: ticketSunat,
+      estadoTicket: resEstado ? {
+        codEstado: resEstado.codEstado,
+        desEstado: resEstado.desEstado,
+        archivosReporte: resEstado.archivosReporte
+      } : null,
+      archivo: resArchivo ? {
+        filename: resArchivo.filename,
+        contentType: resArchivo.contentType,
+        sizeBytes: resArchivo.sizeBytes,
+        isZip: resArchivo.isZip,
+        base64: resArchivo.base64,
+        archivosInternos: (resArchivo.extractedFiles || []).map(f => f.name)
+      } : null,
+      urlConsultada: resArchivo?.urlConsultada || resEstado?.urlConsultada || resTicket.urlConsultada,
+      statusHttp: resArchivo?.statusHttp || resTicket.statusHttp,
+      totalRegistrosApi: comprobantesOficiales.length,
+      rawResponse: {
+        paso1_solicitarTicket: {
+          url: resTicket.urlConsultada,
+          statusHttp: resTicket.statusHttp,
+          data: resTicket.raw
+        },
+        paso2_consultarTicket: resEstado ? {
+          url: resEstado.urlConsultada,
+          statusHttp: resEstado.statusHttp,
+          codEstado: resEstado.codEstado,
+          desEstado: resEstado.desEstado,
+          archivosReporte: resEstado.archivosReporte
+        } : null,
+        paso3_descargarArchivo: resArchivo ? {
+          url: resArchivo.urlConsultada,
+          statusHttp: resArchivo.statusHttp,
+          filename: resArchivo.filename,
+          contentType: resArchivo.contentType,
+          sizeBytes: resArchivo.sizeBytes,
+          archivosInternos: (resArchivo.extractedFiles || []).map(f => f.name)
+        } : null
+      }
+    };
   }
 
   /**
@@ -505,8 +638,8 @@ export class SireService {
       numero: data.numero,
       emisor_ruc: data.emisorRuc,
       emisor_razon_social: data.emisorRazonSocial,
-      fecha_emision: data.fechaEmision || `${periodo}-01`,
-      fecha_vcto: data.fechaVcto || `${periodo}-28`,
+      fecha_emision: formatearFechaIso(data.fechaEmision, fechaEnPeriodo(periodo, 1)),
+      fecha_vcto: formatearFechaIso(data.fechaVcto, fechaEnPeriodo(periodo, 28)),
       moneda: data.moneda || 'PEN',
       tipo_cambio: 1.000,
       base_imponible: baseImp,
@@ -552,11 +685,15 @@ export class SireService {
   /**
    * RF-T03: Cálculo de impuestos mensuales (DJ Mensual Formulario 621)
    * Determina IGV (Débito - Crédito) y Renta según régimen (MYPE 1%, Especial 1.5%, General)
-   * Compara con la proyección de SUNAT para detectar inconsistencias
+   * Compara con la proyección ingresada/extraída de SUNAT para detectar inconsistencias
    */
-  static async calcularLiquidacionMensual(clienteId, periodo) {
+  static async calcularLiquidacionMensual(clienteId, periodo, opciones = {}) {
     const cliente = await db('clientes').where({ id: clienteId }).first();
     if (!cliente) throw new Error('Cliente no encontrado');
+
+    const existente = await db('declaraciones_mensuales')
+      .where({ cliente_id: clienteId, periodo })
+      .first();
 
     // Totales de Ventas (RVIE)
     const ventasComps = await db('sire_comprobantes')
@@ -575,30 +712,60 @@ export class SireService {
     const comprasIgv = comprasComps.reduce((acc, c) => acc + Number(c.igv), 0);
 
     // Cálculo IGV
-    const igvDeterminado = Math.max(0, ventasIgv - comprasIgv);
+    const igvDeterminado = Math.max(0, Math.round((ventasIgv - comprasIgv) * 100) / 100);
 
-    // Coeficiente / Tasa de Impuesto a la Renta según Régimen
-    let coeficienteRenta = 0.0100; // 1% MYPE Tributario por defecto
+    // Coeficiente / Tasa de Impuesto a la Renta según Régimen (o ajuste manual en verificación)
+    let coeficienteRenta = 0.0100;
     const reg = (cliente.regimen_tributario || '').toUpperCase();
-    if (reg.includes('ESPECIAL') || reg.includes('RER')) {
-      coeficienteRenta = 0.0150; // 1.5%
-    } else if (reg.includes('GENERAL')) {
-      coeficienteRenta = 0.0150; // 1.5% o coeficiente
+    if (reg.includes('ESPECIAL') || reg.includes('RER') || reg.includes('GENERAL')) {
+      coeficienteRenta = 0.0150;
+    }
+    if (opciones.coeficienteRenta !== undefined && opciones.coeficienteRenta !== null && opciones.coeficienteRenta !== '') {
+      const parsedCoef = Number(opciones.coeficienteRenta);
+      if (Number.isFinite(parsedCoef) && parsedCoef >= 0) coeficienteRenta = parsedCoef;
+    } else if (existente?.coeficiente_renta !== undefined && existente?.coeficiente_renta !== null) {
+      coeficienteRenta = Number(existente.coeficiente_renta);
     }
 
     const rentaDeterminada = Math.round((ventasBase * coeficienteRenta) * 100) / 100;
-    const totalPagar = igvDeterminado + rentaDeterminada;
+    const totalPagar = Math.round((igvDeterminado + rentaDeterminada) * 100) / 100;
 
-    // Proyección simulada de SUNAT para verificación
-    const calculoSunatIgv = igvDeterminado;
-    const calculoSunatRenta = rentaDeterminada;
+    // Proyección de SUNAT para comparación (permite ingresar/comparar valores reales de SUNAT)
+    const hasCustomIgv = opciones.calculoSunatIgv !== undefined && opciones.calculoSunatIgv !== null && opciones.calculoSunatIgv !== '';
+    const hasCustomRenta = opciones.calculoSunatRenta !== undefined && opciones.calculoSunatRenta !== null && opciones.calculoSunatRenta !== '';
+
+    const calculoSunatIgv = hasCustomIgv
+      ? Number(opciones.calculoSunatIgv)
+      : (existente?.calculo_sunat_igv !== null && existente?.calculo_sunat_igv !== undefined
+        ? Number(existente.calculo_sunat_igv)
+        : igvDeterminado);
+
+    const calculoSunatRenta = hasCustomRenta
+      ? Number(opciones.calculoSunatRenta)
+      : (existente?.calculo_sunat_renta !== null && existente?.calculo_sunat_renta !== undefined
+        ? Number(existente.calculo_sunat_renta)
+        : rentaDeterminada);
+
     const coincide = Math.abs(igvDeterminado - calculoSunatIgv) < 1 && Math.abs(rentaDeterminada - calculoSunatRenta) < 1;
 
-    // Calcular fecha límite según último dígito de RUC
-    const ultimoDigito = (cliente.ruc || '0').slice(-1);
-    const mesVencimiento = parseInt(periodo.split('-')[1], 10) + 1;
-    const anoVencimiento = parseInt(periodo.split('-')[0], 10);
-    const fechaLimite = `${anoVencimiento}-${String(mesVencimiento > 12 ? 1 : mesVencimiento).padStart(2, '0')}-${14 + parseInt(ultimoDigito, 10)}`;
+    // Fecha límite oficial desde Cronograma SUNAT (con respaldo de cálculo por último dígito RUC)
+    let fechaLimite = null;
+    try {
+      const vctoCrono = await CronogramaService.obtenerVencimientoParaRuc(cliente.ruc, periodo);
+      if (vctoCrono) {
+        fechaLimite = formatearFechaIso(vctoCrono, null);
+      }
+    } catch {
+      // fallback abajo
+    }
+    if (!fechaLimite) {
+      const ultimoDigito = (cliente.ruc || '0').slice(-1);
+      const mesBase = parseInt(periodo.split('-')[1], 10);
+      const anoBase = parseInt(periodo.split('-')[0], 10);
+      const mesVencimiento = mesBase >= 12 ? 1 : mesBase + 1;
+      const anoVencimiento = mesBase >= 12 ? anoBase + 1 : anoBase;
+      fechaLimite = `${anoVencimiento}-${String(mesVencimiento).padStart(2, '0')}-${14 + parseInt(ultimoDigito, 10)}`;
+    }
 
     const payload = {
       cliente_id: clienteId,
@@ -613,16 +780,12 @@ export class SireService {
       coeficiente_renta: coeficienteRenta,
       renta_determinada: rentaDeterminada,
       total_tributo_pagar: totalPagar,
-      calculo_sunat_igv: calculoSunatIgv,
-      calculo_sunat_renta: calculoSunatRenta,
+      calculo_sunat_igv: Math.round(calculoSunatIgv * 100) / 100,
+      calculo_sunat_renta: Math.round(calculoSunatRenta * 100) / 100,
       estado_coincidencia: coincide ? 'COINCIDE' : 'DISCREPANCIA',
       fecha_limite_pago: fechaLimite,
       updated_at: new Date()
     };
-
-    const existente = await db('declaraciones_mensuales')
-      .where({ cliente_id: clienteId, periodo })
-      .first();
 
     if (existente) {
       await db('declaraciones_mensuales').where({ id: existente.id }).update(payload);
@@ -638,60 +801,276 @@ export class SireService {
 
   /**
    * RF-T04: Envía la Declaración Jurada a SUNAT, genera NPS (Número de Pago SUNAT)
-   * y despacha la notificación automática al cliente por WhatsApp y Correo
+   * y opcionalmente despacha la notificación al cliente por WhatsApp y Correo
    */
   static async declararYGenerarNps(clienteId, periodo, opciones = {}) {
-    const declaracion = await db('declaraciones_mensuales')
+    let declaracion = await db('declaraciones_mensuales')
       .where({ cliente_id: clienteId, periodo })
       .first();
 
-    if (!declaracion) throw new Error('Debe calcular la liquidación mensual antes de declarar');
+    if (!declaracion) {
+      declaracion = await this.calcularLiquidacionMensual(clienteId, periodo);
+    }
 
     const cliente = await db('clientes').where({ id: clienteId }).first();
+    const npsGenerado = (opciones.nps && String(opciones.nps).trim()) ||
+      declaracion.nps ||
+      `80${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const numeroOrdenDj = (opciones.numeroOrdenDj && String(opciones.numeroOrdenDj).trim()) ||
+      declaracion.numero_orden_dj ||
+      `DJ-${Date.now().toString().slice(-8)}`;
+    const constanciaUrl = `/api/sire/${clienteId}/constancia-presentacion?periodo=${encodeURIComponent(periodo)}`;
+    const constanciaNombre = `CONSTANCIA_FV0621_${cliente.ruc}_${String(periodo).replace(/\D/g, '')}.html`;
 
-    // Generar Número de Pago SUNAT (NPS) de 10 dígitos y Número de Orden
-    const npsGenerado = `80${Math.floor(10000000 + Math.random() * 90000000)}`;
-    const numeroOrdenDj = `DJ-${Date.now().toString().slice(-8)}`;
+    const notificarAhora = opciones.enviarNotificacion !== false;
 
     await db('declaraciones_mensuales')
       .where({ id: declaracion.id })
       .update({
-        estado_declaracion: 'CON_NPS',
+        estado_declaracion: declaracion.estado_declaracion === 'PAGADO' ? 'PAGADO' : 'CON_NPS',
         nps: npsGenerado,
         numero_orden_dj: numeroOrdenDj,
-        notificado_cliente: true,
+        constancia_url: constanciaUrl,
+        constancia_nombre: constanciaNombre,
+        notificado_cliente: notificarAhora ? true : declaracion.notificado_cliente,
         updated_at: new Date()
       });
 
-    // Enviar notificación fehaciente al cliente
-    const totalPagar = Number(declaracion.total_tributo_pagar);
-    const mensajeTexto = `Estimado(a) contribuyente ${cliente.razon_social}: Se ha liquidado su declaración mensual de impuestos (Periodo ${periodo}).\n\n` +
-      `📊 IGV por pagar: S/ ${Number(declaracion.igv_determinado).toFixed(2)}\n` +
-      `💰 Impuesto a la Renta: S/ ${Number(declaracion.renta_determinada).toFixed(2)}\n` +
-      `💵 TOTAL A PAGAR: S/ ${totalPagar.toFixed(2)}\n\n` +
-      `💳 CÓDIGO NPS SUNAT: *${npsGenerado}*\n` +
-      `⏰ Vence el: ${declaracion.fecha_limite_pago || 'según cronograma'}\n\n` +
-      `Puede pagar este importe en ventanilla bancaria o banca por internet seleccionando 'Pago de Tributos SUNAT - NPS'.`;
-
-    // 1. Notificar por WhatsApp
-    if (cliente.celular) {
-      await whatsappService.sendMessage(cliente.celular, mensajeTexto, {
-        clienteId: cliente.id,
-        clienteRuc: cliente.ruc
-      }).catch(err => console.warn('Error enviando WhatsApp de NPS:', err.message));
-    }
-
-    // 2. Notificar por Correo Electrónico
-    if (cliente.email) {
-      await emailService.sendEmail({
-        to: cliente.email,
-        subject: `[SUNAT] Liquidación Mensual e Importe a Pagar - Periodo ${periodo} (NPS: ${npsGenerado})`,
-        text: mensajeTexto,
-        clienteId: cliente.id
-      }).catch(err => console.warn('Error enviando Email de NPS:', err.message));
+    if (notificarAhora) {
+      await this.despacharNotificacionPago(cliente, { ...declaracion, nps: npsGenerado, numero_orden_dj: numeroOrdenDj });
     }
 
     return db('declaraciones_mensuales').where({ id: declaracion.id }).first();
+  }
+
+  /**
+   * Despacha notificación por WhatsApp y Email con monto, NPS y fecha límite
+   */
+  static async despacharNotificacionPago(cliente, declaracion) {
+    const totalPagar = Number(declaracion.total_tributo_pagar || 0);
+    const fechaLimiteFmt = declaracion.fecha_limite_pago
+      ? formatearFechaIso(declaracion.fecha_limite_pago, String(declaracion.fecha_limite_pago))
+      : 'según cronograma SUNAT';
+
+    const mensajeTexto = `Estimado(a) contribuyente ${cliente.razon_social}: Se ha presentado su declaración mensual (Periodo ${declaracion.periodo}, Orden ${declaracion.numero_orden_dj || 'N/A'}).\n\n` +
+      `📊 IGV por pagar: S/ ${Number(declaracion.igv_determinado || 0).toFixed(2)}\n` +
+      `💰 Impuesto a la Renta: S/ ${Number(declaracion.renta_determinada || 0).toFixed(2)}\n` +
+      `💵 TOTAL A PAGAR: S/ ${totalPagar.toFixed(2)}\n\n` +
+      `💳 CÓDIGO NPS SUNAT: *${declaracion.nps || 'PENDIENTE'}*\n` +
+      `⏰ Fecha límite de pago: ${fechaLimiteFmt}\n\n` +
+      `Realice el pago en banca por internet o Pago.pe y suba su comprobante de pago desde su Portal de Cliente ContaTask.`;
+
+    const resultados = { whatsapp: null, email: null };
+    if (cliente.celular) {
+      resultados.whatsapp = await whatsappService.sendMessage(cliente.celular, mensajeTexto, {
+        clienteId: cliente.id,
+        clienteRuc: cliente.ruc
+      }).catch(err => ({ ok: false, error: err.message }));
+    }
+    if (cliente.email) {
+      resultados.email = await emailService.sendEmail({
+        to: cliente.email,
+        subject: `[SUNAT] Liquidación Mensual e Importe a Pagar - Periodo ${declaracion.periodo} (NPS: ${declaracion.nps})`,
+        text: mensajeTexto,
+        clienteId: cliente.id
+      }).catch(err => ({ ok: false, error: err.message }));
+    }
+    return resultados;
+  }
+
+  /**
+   * Notifica explícitamente al cliente (Paso TO-BE: Notificar al cliente vía email/WhatsApp)
+   */
+  static async notificarClienteLiquidacion(clienteId, periodo) {
+    const declaracion = await db('declaraciones_mensuales')
+      .where({ cliente_id: clienteId, periodo })
+      .first();
+    if (!declaracion) throw new Error('No existe declaración calculada o presentada para este periodo.');
+
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado.');
+
+    const resultados = await this.despacharNotificacionPago(cliente, declaracion);
+    await db('declaraciones_mensuales')
+      .where({ id: declaracion.id })
+      .update({ notificado_cliente: true, updated_at: new Date() });
+
+    const updated = await db('declaraciones_mensuales').where({ id: declaracion.id }).first();
+    return { declaracion: updated, resultados };
+  }
+
+  /**
+   * Genera la Constancia de Presentación de la Declaración Jurada y NPS para descarga
+   */
+  static async generarConstanciaPresentacion(clienteId, periodo) {
+    const declaracion = await db('declaraciones_mensuales')
+      .where({ cliente_id: clienteId, periodo })
+      .first();
+    if (!declaracion) throw new Error('Debe calcular y presentar la declaración antes de descargar la constancia.');
+
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado.');
+
+    const fechaLimite = declaracion.fecha_limite_pago
+      ? formatearFechaIso(declaracion.fecha_limite_pago, String(declaracion.fecha_limite_pago))
+      : '-';
+    const filename = `CONSTANCIA_FV0621_${cliente.ruc}_${String(periodo).replace(/\D/g, '')}.html`;
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Constancia de Presentación Form. 621 - ${esc(cliente.ruc)} (${esc(periodo)})</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 32px; background: #f8fafc; }
+  .sheet { max-width: 780px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 28px; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 20px; }
+  .title { font-size: 18px; font-weight: 800; color: #0f172a; margin: 0; }
+  .subtitle { font-size: 12px; color: #475569; margin-top: 4px; }
+  .badge { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
+  th, td { border: 1px solid #e2e8f0; padding: 9px 12px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 700; }
+  .num { text-align: right; font-family: monospace; font-weight: 600; }
+  .nps-box { margin-top: 20px; padding: 14px 18px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .nps-code { font-family: monospace; font-size: 22px; font-weight: 800; color: #1d4ed8; }
+  .footer { margin-top: 24px; font-size: 11px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 12px; }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="header">
+      <div>
+        <p class="title">CONSTANCIA DE PRESENTACIÓN - FORMULARIO VIRTUAL 621</p>
+        <p class="subtitle">IGV - Renta Mensual • Emitido mediante ContaTask ERP Tributario</p>
+      </div>
+      <div class="badge">${esc(declaracion.estado_declaracion)}</div>
+    </div>
+    <table>
+      <tr><th>RUC</th><td>${esc(cliente.ruc)}</td><th>Periodo Tributario</th><td>${esc(periodo)}</td></tr>
+      <tr><th>Razón Social</th><td colspan="3">${esc(cliente.razon_social)}</td></tr>
+      <tr><th>Régimen Tributario</th><td>${esc(declaracion.regimen_tributario)}</td><th>N° de Orden DJ</th><td>${esc(declaracion.numero_orden_dj || 'PENDIENTE')}</td></tr>
+      <tr><th>Fecha Límite de Pago</th><td>${esc(fechaLimite)}</td><th>Fecha Emisión Constancia</th><td>${new Date().toLocaleString('es-PE')}</td></tr>
+    </table>
+    <table>
+      <thead><tr><th>Concepto Tributario (Casillas Form. 621)</th><th class="num">Importe (S/)</th></tr></thead>
+      <tbody>
+        <tr><td>Ventas Netas Gravadas (Casilla 100)</td><td class="num">${Number(declaracion.ventas_base || 0).toFixed(2)}</td></tr>
+        <tr><td>IGV Débito Fiscal (Casilla 101)</td><td class="num">${Number(declaracion.ventas_igv || 0).toFixed(2)}</td></tr>
+        <tr><td>Compras Netas Gravadas (Casilla 107)</td><td class="num">${Number(declaracion.compras_base || 0).toFixed(2)}</td></tr>
+        <tr><td>Crédito Fiscal Aplicable (Casilla 108)</td><td class="num">${Number(declaracion.compras_igv || 0).toFixed(2)}</td></tr>
+        <tr><th>IGV Determinado a Pagar (Casilla 140)</th><th class="num">${Number(declaracion.igv_determinado || 0).toFixed(2)}</th></tr>
+        <tr><td>Pago a Cuenta Renta (Casilla 312 - ${(Number(declaracion.coeficiente_renta || 0) * 100).toFixed(2)}%)</td><td class="num">${Number(declaracion.renta_determinada || 0).toFixed(2)}</td></tr>
+        <tr><th>TOTAL TRIBUTO A PAGAR (Casilla 180)</th><th class="num">S/ ${Number(declaracion.total_tributo_pagar || 0).toFixed(2)}</th></tr>
+      </tbody>
+    </table>
+    <div class="nps-box">
+      <div>
+        <div style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;">Número de Pago SUNAT (NPS)</div>
+        <div style="font-size:12px;color:#475569;">Utilizable en Pago.pe, banca móvil y agencias bancarias autorizadas.</div>
+      </div>
+      <div class="nps-code">${esc(declaracion.nps || 'PENDIENTE')}</div>
+    </div>
+    <div class="footer">Documento generado por ContaTask ERP para control tributario y constancia del contribuyente.</div>
+  </div>
+</body>
+</html>`;
+
+    return { filename, content: html };
+  }
+
+  /**
+   * Lista las declaraciones mensuales (liquidación, NPS y pagos) de un cliente por RUC
+   */
+  static async listarDeclaracionesPorRuc(ruc) {
+    return db('declaraciones_mensuales')
+      .where({ cliente_ruc: String(ruc).trim() })
+      .orderBy('periodo', 'desc');
+  }
+
+  /**
+   * Paso Cliente TO-BE: El cliente sube el comprobante de pago de sus tributos (NPS)
+   */
+  static async subirComprobantePagoCliente(declaracionId, file, { numeroOperacion, montoPagado, banco } = {}) {
+    const declaracion = await db('declaraciones_mensuales').where({ id: declaracionId }).first();
+    if (!declaracion) {
+      const err = new Error('Declaración mensual no encontrada.');
+      err.status = 404;
+      throw err;
+    }
+    if (!file) {
+      const err = new Error('Debe adjuntar el archivo del comprobante o voucher de pago.');
+      err.status = 400;
+      throw err;
+    }
+
+    const voucherUrl = `/api/sire/declaraciones/${declaracion.id}/comprobante-pago/file`;
+
+    await db('declaraciones_mensuales')
+      .where({ id: declaracion.id })
+      .update({
+        estado_declaracion: 'COMPROBANTE_ENVIADO',
+        comprobante_pago_archivo: file.filename,
+        comprobante_pago_nombre: file.originalname,
+        comprobante_pago_url: voucherUrl,
+        comprobante_pago_fecha: new Date(),
+        numero_operacion_pago: numeroOperacion ? String(numeroOperacion).trim() : null,
+        monto_pagado: montoPagado !== undefined && montoPagado !== '' ? Number(montoPagado) : declaracion.total_tributo_pagar,
+        banco_pago: banco ? String(banco).trim() : null,
+        pago_observacion: null,
+        updated_at: new Date()
+      });
+
+    return db('declaraciones_mensuales').where({ id: declaracion.id }).first();
+  }
+
+  /**
+   * Paso Final Contador TO-BE: Registra y valida el comprobante de pago subido por el cliente
+   */
+  static async registrarPagoClienteContador(declaracionId, usuarioId, { aprobado = true, observacion } = {}) {
+    const declaracion = await db('declaraciones_mensuales').where({ id: declaracionId }).first();
+    if (!declaracion) {
+      const err = new Error('Declaración mensual no encontrada.');
+      err.status = 404;
+      throw err;
+    }
+
+    const nuevoEstado = aprobado ? 'PAGADO' : (declaracion.nps ? 'CON_NPS' : 'CALCULADO');
+    await db('declaraciones_mensuales')
+      .where({ id: declaracion.id })
+      .update({
+        estado_declaracion: nuevoEstado,
+        pago_observacion: observacion ? String(observacion).trim() : (aprobado ? 'Pago verificado y registrado por el contador.' : 'Comprobante observado; por favor reenviar.'),
+        pago_registrado_por: usuarioId || null,
+        pago_registrado_fecha: aprobado ? new Date() : null,
+        updated_at: new Date()
+      });
+
+    return db('declaraciones_mensuales').where({ id: declaracion.id }).first();
+  }
+
+  /**
+   * Obtiene ruta física del comprobante de pago subido por el cliente
+   */
+  static async getComprobantePagoArchivoInfo(declaracionId) {
+    const declaracion = await db('declaraciones_mensuales').where({ id: declaracionId }).first();
+    if (!declaracion || !declaracion.comprobante_pago_archivo) {
+      const err = new Error('No hay comprobante de pago adjunto para esta declaración.');
+      err.status = 404;
+      throw err;
+    }
+    const filePath = path.join(config.uploadDir, path.basename(declaracion.comprobante_pago_archivo));
+    if (!fs.existsSync(filePath)) {
+      const err = new Error('El archivo físico del comprobante de pago no fue encontrado en el servidor.');
+      err.status = 404;
+      throw err;
+    }
+    return {
+      declaracion,
+      filePath,
+      filename: declaracion.comprobante_pago_nombre || declaracion.comprobante_pago_archivo
+    };
   }
 
   /**
@@ -773,34 +1152,299 @@ export class SireService {
   }
 
   /**
-   * Métricas y estadísticas de cruce
+   * Obtiene o renueva el token OAuth 2.0 oficial de SUNAT para el cliente
    */
-  static calcularMetricas(comprobantes) {
-    const total = comprobantes.length;
-    const coincidentes = comprobantes.filter(c => c.estado_cruce === 'COINCIDE').length;
-    const soloSunat = comprobantes.filter(c => c.estado_cruce === 'SOLO_EN_SUNAT').length;
-    const soloSistema = comprobantes.filter(c => c.estado_cruce === 'SOLO_EN_SISTEMA').length;
-    const discrepancias = comprobantes.filter(c => c.estado_cruce === 'DISCREPANCIA_MONTO').length;
-    const excluidos = comprobantes.filter(c => c.estado_cruce === 'EXCLUIDO').length;
+  static async obtenerTokenCliente(cliente, ambiente = 'prod') {
+    if (!cliente) throw new Error('Cliente no especificado.');
 
-    const baseAceptada = comprobantes
-      .filter(c => c.estado_cruce !== 'EXCLUIDO')
-      .reduce((acc, c) => acc + Number(c.base_imponible), 0);
+    const faltantes = [];
+    if (!cliente.sunat_client_id) faltantes.push('sunat_client_id');
+    if (!cliente.sunat_client_secret) faltantes.push('sunat_client_secret');
+    if (!cliente.usuario_sol) faltantes.push('usuario_sol');
+    if (!cliente.clave_sol) faltantes.push('clave_sol');
 
-    const igvAceptado = comprobantes
-      .filter(c => c.estado_cruce !== 'EXCLUIDO')
-      .reduce((acc, c) => acc + Number(c.igv), 0);
+    if (faltantes.length > 0) {
+      const err = new Error(
+        `El cliente ${cliente.razon_social} (RUC ${cliente.ruc}) no tiene configuradas las credenciales API/SOL (${faltantes.join(', ')}).`
+      );
+      err.status = 400;
+      err.data = { faltantes, ruc: cliente.ruc };
+      throw err;
+    }
+
+    if (
+      cliente.sunat_token &&
+      !esTokenInternoContaTask(cliente.sunat_token) &&
+      cliente.sunat_token_expires_at &&
+      new Date(cliente.sunat_token_expires_at) > new Date(Date.now() + 60000)
+    ) {
+      return cliente.sunat_token;
+    }
+
+    const auth = await SunatSireApiClient.solicitarToken({
+      clientId: cliente.sunat_client_id,
+      clientSecret: cliente.sunat_client_secret,
+      ruc: cliente.ruc,
+      usuarioSol: cliente.usuario_sol,
+      claveSol: cliente.clave_sol
+    });
+
+    await db('clientes').where({ id: cliente.id }).update({
+      sunat_token: auth.accessToken,
+      sunat_token_expires_at: auth.expiresAt,
+      sunat_estado_conexion: 'CONECTADO',
+      sunat_ultimo_acceso: new Date(),
+      sunat_ultimo_error: null
+    });
+
+    return auth.accessToken;
+  }
+
+  /**
+   * Funcionalidad 1: Aceptar Propuesta SIRE oficial (Compras RCE / Ventas RVIE)
+   */
+  static async ejecutarAceptarPropuesta(clienteId, periodo, tipoRegistro = 'RCE', { ambiente = 'prod' } = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado');
+
+    const token = await this.obtenerTokenCliente(cliente, ambiente);
+    const resultado = await SunatSireApiClient.aceptarPropuesta({
+      token,
+      periodo,
+      tipoRegistro,
+      ambiente
+    });
+
+    // Actualizar estado en sire_propuestas
+    await db('sire_propuestas')
+      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
+      .update({
+        estado: 'FINAL_ACEPTADA',
+        ticket_sunat: resultado.numTicket,
+        updated_at: new Date()
+      });
 
     return {
-      total,
-      coincidentes,
-      soloSunat,
-      soloSistema,
-      discrepancias,
-      excluidos,
-      baseAceptada: Math.round(baseAceptada * 100) / 100,
-      igvAceptado: Math.round(igvAceptado * 100) / 100,
-      porcentajeCoincidencia: total > 0 ? Math.round((coincidentes / total) * 100) : 100
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      periodo,
+      tipoRegistro,
+      ambiente,
+      ...resultado
+    };
+  }
+
+  /**
+   * Funcionalidad 2: Reemplazar Propuesta SIRE oficial (Compras RCE / Ventas RVIE)
+   */
+  static async ejecutarReemplazarPropuesta(clienteId, periodo, tipoRegistro = 'RCE', { ambiente = 'prod', archivoNombre, contenidoBase64 } = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado');
+
+    const token = await this.obtenerTokenCliente(cliente, ambiente);
+    const resultado = await SunatSireApiClient.reemplazarPropuesta({
+      token,
+      periodo,
+      tipoRegistro,
+      archivoNombre,
+      contenidoBase64,
+      ambiente
+    });
+
+    await db('sire_propuestas')
+      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
+      .update({
+        estado: 'REEMPLAZADA',
+        ticket_sunat: resultado.numTicket,
+        updated_at: new Date()
+      });
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      periodo,
+      tipoRegistro,
+      ambiente,
+      ...resultado
+    };
+  }
+
+  /**
+   * Funcionalidad 3: Registrar Preliminar SIRE oficial (Compras RCE / Ventas RVIE)
+   */
+  static async ejecutarRegistrarPreliminar(clienteId, periodo, tipoRegistro = 'RCE', { ambiente = 'prod' } = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado');
+
+    const token = await this.obtenerTokenCliente(cliente, ambiente);
+    const resultado = await SunatSireApiClient.registrarPreliminar({
+      token,
+      periodo,
+      tipoRegistro,
+      ambiente
+    });
+
+    await db('sire_propuestas')
+      .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
+      .update({
+        estado: 'PRELIMINAR',
+        ticket_sunat: resultado.numTicket,
+        updated_at: new Date()
+      });
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      periodo,
+      tipoRegistro,
+      ambiente,
+      ...resultado
+    };
+  }
+
+  /**
+   * 5.31 Consultar Estado de Ticket en SIRE (Manual v22 p. 79-82)
+   */
+  static async consultarTicketApiDirecta(clienteId, periodo, tipoRegistro = 'RCE', numTicket, { ambiente = 'prod' } = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    await this.obtenerTokenCliente(cliente, ambiente);
+    const clienteActualizado = await db('clientes').where({ id: clienteId }).first();
+    const resultado = await this.ejecutarConTokenSunat(clienteActualizado, (token) =>
+      SunatSireApiClient.consultarEstadoTicket({
+        token,
+        periodo,
+        numTicket,
+        ambiente
+      })
+    );
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      periodo,
+      tipoRegistro,
+      ...resultado
+    };
+  }
+
+  /**
+   * 5.32 Descargar Archivo de Reporte/Propuesta ZIP/TXT/CSV (Manual v22 p. 82-83)
+   */
+  static async descargarArchivoApiDirecta(
+    clienteId,
+    {
+      nomArchivoReporte,
+      codTipoArchivoReporte = '00',
+      codLibro = null,
+      tipoRegistro = 'RCE',
+      perTributario = '',
+      periodo = '',
+      codProceso = '10',
+      numTicket = '',
+      ambiente = 'prod'
+    } = {}
+  ) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    await this.obtenerTokenCliente(cliente, ambiente);
+    const clienteActualizado = await db('clientes').where({ id: clienteId }).first();
+    const res = await this.ejecutarConTokenSunat(clienteActualizado, (token) =>
+      SunatSireApiClient.descargarArchivoTicket({
+        token,
+        nomArchivoReporte,
+        codTipoArchivoReporte,
+        codLibro,
+        tipoRegistro,
+        perTributario,
+        periodo,
+        codProceso,
+        numTicket,
+        ambiente
+      })
+    );
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      ...res
+    };
+  }
+
+  /**
+   * 5.34 Solicitar Descarga de Propuesta (Ticket) directamente desde la API SIRE
+   */
+  static async descargarPropuestaApiDirecta(clienteId, periodo, tipoRegistro = 'RCE', opciones = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    const ambiente = opciones.ambiente || 'prod';
+    await this.obtenerTokenCliente(cliente, ambiente);
+    const clienteActualizado = await db('clientes').where({ id: clienteId }).first();
+    const res = await this.ejecutarConTokenSunat(clienteActualizado, (token) =>
+      SunatSireApiClient.solicitarTicketPropuesta({
+        token,
+        periodo,
+        tipoRegistro,
+        ...opciones
+      })
+    );
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      periodo,
+      tipoRegistro,
+      ...res
+    };
+  }
+
+  /**
+   * Consultar Comprobantes de la Propuesta Directamente desde la API SIRE (sin respuestas simuladas)
+   */
+  static async consultarPropuestaApiDirecta(clienteId, periodo, tipoRegistro = 'RCE', { ambiente = 'prod', pagina = 1, limit = 50 } = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    const token = await this.obtenerTokenCliente(cliente, ambiente);
+    const res = await SunatSireApiClient.consultarPropuestaComprobantes({
+      token,
+      periodo,
+      tipoRegistro,
+      pagina,
+      registrosPorPagina: limit,
+      ambiente
+    });
+
+    return {
+      clienteId: cliente.id,
+      ruc: cliente.ruc,
+      razonSocial: cliente.razon_social,
+      ...res
     };
   }
 }

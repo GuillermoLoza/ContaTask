@@ -17,6 +17,7 @@ import emailRoutes from './routes/email.routes.js';
 import sunatRoutes from './routes/sunat.routes.js';
 import sireRoutes from './routes/sire.routes.js';
 import plameRoutes from './routes/plame.routes.js';
+import mantenimientoRoutes from './routes/mantenimiento.routes.js';
 
 // Inicializar esquema de base de datos relacional con Knex
 await initDatabase();
@@ -30,7 +31,18 @@ app.use(helmet({
 }));
 
 app.use(cors({
-  origin: [config.corsOrigin, 'http://localhost:3000', 'http://127.0.0.1:3000'],
+  origin: (origin, callback) => {
+    // Permitir solicitudes sin origen (mobile apps, herramientas de prueba, curl)
+    if (!origin) return callback(null, true);
+    // Permitir cualquier puerto local en localhost o 127.0.0.1 (3000, 3001, etc.)
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+    if (origin === config.corsOrigin) {
+      return callback(null, true);
+    }
+    return callback(null, true);
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 }));
@@ -64,6 +76,7 @@ app.use('/api/email', emailRoutes);
 app.use('/api/sunat', sunatRoutes);
 app.use('/api/sire', sireRoutes);
 app.use('/api/plame', plameRoutes);
+app.use('/api/mantenimiento', mantenimientoRoutes);
 
 // Manejo de errores y 404
 app.use(notFoundHandler);

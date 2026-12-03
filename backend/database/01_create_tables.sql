@@ -260,3 +260,43 @@ CREATE INDEX IF NOT EXISTS idx_whatsapp_cliente_id ON whatsapp_mensajes(cliente_
 CREATE INDEX IF NOT EXISTS idx_whatsapp_cliente_ruc ON whatsapp_mensajes(cliente_ruc);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_is_read ON whatsapp_mensajes(is_read);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_timestamp ON whatsapp_mensajes(timestamp);
+
+-- ============================================================================
+-- 10. TABLA: anios_fiscales (Datos maestros de ejercicios tributarios)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS anios_fiscales (
+    id SERIAL PRIMARY KEY,
+    anio INTEGER NOT NULL UNIQUE,
+    descripcion VARCHAR(255),
+    es_actual BOOLEAN DEFAULT FALSE,
+    activo BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_anios_fiscales_anio ON anios_fiscales(anio);
+CREATE INDEX IF NOT EXISTS idx_anios_fiscales_es_actual ON anios_fiscales(es_actual);
+
+-- ============================================================================
+-- 11. TABLA: periodos_fiscales (Datos maestros de periodos mensuales por año)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS periodos_fiscales (
+    id SERIAL PRIMARY KEY,
+    anio_id INTEGER REFERENCES anios_fiscales(id) ON DELETE CASCADE,
+    anio INTEGER NOT NULL,
+    mes INTEGER NOT NULL CHECK (mes BETWEEN 1 AND 12),
+    codigo VARCHAR(10) NOT NULL UNIQUE,
+    nombre VARCHAR(100) NOT NULL,
+    estado VARCHAR(20) DEFAULT 'ABIERTO' CHECK (estado IN ('ABIERTO', 'CERRADO')),
+    es_actual BOOLEAN DEFAULT FALSE,
+    fecha_inicio DATE,
+    fecha_fin DATE,
+    activo BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_codigo ON periodos_fiscales(codigo);
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_anio ON periodos_fiscales(anio);
+CREATE INDEX IF NOT EXISTS idx_periodos_fiscales_es_actual ON periodos_fiscales(es_actual);
+

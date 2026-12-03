@@ -209,14 +209,6 @@ export default function ContadorPerfilPage() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                 {user?.nombre || "CPCC. Pedro Lozano Gasco"}
               </h1>
-              <Badge className="bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-semibold text-[11px]">
-                Contador Certificado
-              </Badge>
-              {colegiatura && (
-                <Badge variant="outline" className="text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 text-[11px] font-mono">
-                  {colegiatura}
-                </Badge>
-              )}
             </div>
 
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium">
@@ -255,28 +247,6 @@ export default function ContadorPerfilPage() {
             </Button>
           </div>
         </div>
-
-        {/* Mini métricas del contador con estilo estándar limpio */}
-        <div className="grid grid-cols-3 gap-3 mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 text-center">
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-            <span className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">{clientes?.length || 0}</span>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium">Clientes Asignados</p>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-            <span className="text-lg sm:text-xl font-bold text-blue-600 dark:text-blue-400">{transacciones?.length || 0}</span>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium">Documentos Totales</p>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
-            <span
-              className={`text-lg sm:text-xl font-bold ${
-                mfaStatus?.mfaEnabled ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
-              }`}
-            >
-              {mfaStatus?.mfaEnabled ? "Protegido" : "Básico"}
-            </span>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium">Nivel de Seguridad</p>
-          </div>
-        </div>
       </div>
 
       {/* 2. PESTAÑAS DE CONFIGURACIÓN DEL PERFIL */}
@@ -307,9 +277,6 @@ export default function ContadorPerfilPage() {
                 <UserCog className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                 Información Personal y Colegiatura
               </CardTitle>
-              <CardDescription className="text-xs">
-                Configure su nombre oficial, correo electrónico y matrícula ante el Colegio de Contadores Públicos.
-              </CardDescription>
             </CardHeader>
 
             <form onSubmit={handleGuardarDatosPersonales}>
@@ -380,40 +347,6 @@ export default function ContadorPerfilPage() {
                       />
                     </div>
                   </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="colegiatura" className="text-xs font-semibold">
-                      N° Colegiatura / Matrícula Profesional
-                    </Label>
-                    <div className="relative">
-                      <Award className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                      <Input
-                        id="colegiatura"
-                        type="text"
-                        value={colegiatura}
-                        onChange={(e) => setColegiatura(e.target.value)}
-                        placeholder="CCPL 48291"
-                        className="pl-9 text-xs"
-                      />
-                    </div>
-                    <p className="text-[10px] text-slate-400">
-                      Ejemplo: CCPL (Colegio de Contadores Públicos de Lima) o de su región.
-                    </p>
-                  </div>
-
-                  <div className="space-y-1.5 md:col-span-2">
-                    <Label htmlFor="cargoTitulo" className="text-xs font-semibold">
-                      Título / Especialidad Profesional
-                    </Label>
-                    <Input
-                      id="cargoTitulo"
-                      type="text"
-                      value={cargoTitulo}
-                      onChange={(e) => setCargoTitulo(e.target.value)}
-                      placeholder="Contador Público Colegiado - Asesor Tributario y Financiero"
-                      className="text-xs"
-                    />
-                  </div>
                 </div>
               </CardContent>
 
@@ -448,9 +381,6 @@ export default function ContadorPerfilPage() {
                 <Building2 className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
                 Información del Estudio Contable
               </CardTitle>
-              <CardDescription className="text-xs">
-                Datos de la firma contable, dirección fiscal y pie de firma utilizado en notificaciones tributarias.
-              </CardDescription>
             </CardHeader>
 
             <form onSubmit={handleGuardarDatosEstudio}>
@@ -611,7 +541,7 @@ export default function ContadorPerfilPage() {
                     }`}
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>{mfaStatus?.mfaEnabled ? "Configurar / Códigos" : "Configurar 2FA Ahora"}</span>
+                  <span>{mfaStatus?.mfaEnabled ? "Configurar / Códigos" : "Configurar 2FA"}</span>
                 </Button>
               </div>
             </CardContent>

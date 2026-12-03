@@ -1303,7 +1303,6 @@ export default function ContadorWhatsAppPage() {
                     </span>
                     <Input
                       id="numDirecto"
-                      placeholder="920843098"
                       value={nuevoChatTelefono}
                       onChange={(e) => setNuevoChatTelefono(e.target.value.replace(/\D/g, ""))}
                       className="text-xs h-9 font-mono"

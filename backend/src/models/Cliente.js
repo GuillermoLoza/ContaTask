@@ -30,6 +30,7 @@ export class Cliente {
         'c.sunat_ultimo_error',
         'c.created_at',
         db.raw("CASE WHEN c.clave_sol IS NOT NULL AND LENGTH(TRIM(c.clave_sol)) > 0 THEN 1 ELSE 0 END as tiene_clave_sol"),
+        db.raw("CASE WHEN c.sunat_client_secret IS NOT NULL AND LENGTH(TRIM(c.sunat_client_secret)) > 0 THEN 1 ELSE 0 END as tiene_sunat_client_secret"),
         db.raw('COUNT(t.id) as total_transacciones'),
         db.raw("SUM(CASE WHEN t.estado_sustento = 'INFORMACION_INCOMPLETA' THEN 1 ELSE 0 END) as pendientes_sustento"),
         db.raw("SUM(CASE WHEN t.estado_sustento = 'VALIDADO' THEN 1 ELSE 0 END) as validados"),
@@ -55,6 +56,7 @@ export class Cliente {
         'c.usuario_sol',
         'c.clave_sol',
         'c.sunat_client_id',
+        'c.sunat_client_secret',
         'c.sunat_token_expires_at',
         'c.sunat_estado_conexion',
         'c.sunat_ultimo_acceso',
@@ -66,12 +68,20 @@ export class Cliente {
     return records.map(r => ({
       ...r,
       tiene_clave_sol: Boolean(r.tiene_clave_sol),
+      tiene_sunat_client_secret: Boolean(r.tiene_sunat_client_secret),
       sunat_estado_conexion: r.sunat_estado_conexion || 'NO_CONFIGURADO',
       total_transacciones: Number(r.total_transacciones || 0),
       pendientes_sustento: Number(r.pendientes_sustento || 0),
       validados: Number(r.validados || 0),
       monto_bancarizacion: parseFloat(r.monto_bancarizacion || 0)
     }));
+  }
+
+  /**
+   * Obtener únicamente las MYPEs activas con estadísticas de transacciones y bancarización
+   */
+  static async findActivos() {
+    return this.findAllWithStats({ soloActivos: true });
   }
 
   /**
@@ -117,17 +127,37 @@ export class Cliente {
   }
 
   /**
-   * Actualizar credenciales SUNAT (Usuario SOL y Clave SOL)
+   * Actualizar credenciales SUNAT (Usuario SOL, Clave SOL, Client ID y Client Secret por cliente)
    */
   static async updateSunatCredentials(id, { usuario_sol, clave_sol, sunat_client_id, sunat_client_secret }) {
+    const existing = await this.findById(id);
+    if (!existing) throw new Error(`Cliente no encontrado con ID ${id}`);
+
     const updateData = {};
-    if (usuario_sol !== undefined) updateData.usuario_sol = usuario_sol ? usuario_sol.trim().toUpperCase() : null;
-    if (clave_sol !== undefined) updateData.clave_sol = clave_sol ? clave_sol.trim() : null;
-    if (sunat_client_id !== undefined) updateData.sunat_client_id = sunat_client_id ? sunat_client_id.trim() : null;
-    if (sunat_client_secret !== undefined) updateData.sunat_client_secret = sunat_client_secret ? sunat_client_secret.trim() : null;
+    if (usuario_sol !== undefined) {
+      updateData.usuario_sol = usuario_sol ? String(usuario_sol).trim().toUpperCase() : null;
+    }
+    // Si clave_sol viene con valor, se actualiza; si es vacía o undefined, se mantiene la existente
+    if (clave_sol !== undefined && clave_sol !== null && String(clave_sol).trim().length > 0) {
+      updateData.clave_sol = String(clave_sol).trim();
+    }
+    if (sunat_client_id !== undefined) {
+      updateData.sunat_client_id = sunat_client_id ? String(sunat_client_id).trim() : null;
+    }
+    // Si sunat_client_secret viene con valor, se actualiza; si es vacía o undefined, se mantiene el existente
+    if (sunat_client_secret !== undefined && sunat_client_secret !== null && String(sunat_client_secret).trim().length > 0) {
+      updateData.sunat_client_secret = String(sunat_client_secret).trim();
+    }
     
-    // Si se actualizan credenciales, restablecer estado
-    updateData.sunat_estado_conexion = (updateData.usuario_sol && updateData.clave_sol) ? 'PENDIENTE_VALIDACION' : 'NO_CONFIGURADO';
+    // Verificar estado resultante de credenciales
+    const finalUser = updateData.usuario_sol !== undefined ? updateData.usuario_sol : existing.usuario_sol;
+    const finalClave = updateData.clave_sol !== undefined ? updateData.clave_sol : existing.clave_sol;
+
+    if (finalUser && finalClave) {
+      updateData.sunat_estado_conexion = existing.sunat_estado_conexion === 'CONECTADO' ? 'CONECTADO' : 'PENDIENTE_VALIDACION';
+    } else {
+      updateData.sunat_estado_conexion = 'NO_CONFIGURADO';
+    }
     updateData.sunat_ultimo_error = null;
 
     await db('clientes').where({ id: Number(id) }).update(updateData);
@@ -210,8 +240,8 @@ export class Cliente {
     if (sunat_client_id !== undefined) {
       updateData.sunat_client_id = sunat_client_id ? sunat_client_id.trim() : null;
     }
-    if (sunat_client_secret !== undefined) {
-      updateData.sunat_client_secret = sunat_client_secret ? sunat_client_secret.trim() : null;
+    if (sunat_client_secret !== undefined && sunat_client_secret !== null && sunat_client_secret.trim().length > 0) {
+      updateData.sunat_client_secret = sunat_client_secret.trim();
     }
 
     if (Object.keys(updateData).length > 0) {

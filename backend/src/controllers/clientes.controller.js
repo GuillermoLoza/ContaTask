@@ -8,12 +8,24 @@ import { ResponseView } from '../views/response.view.js';
  */
 export async function getAllClientes(req, res, next) {
   try {
-    const { soloActivos } = req.query;
+    const { soloActivos, activos, activo } = req.query;
     // 1. Invocar Modelo
     const clientes = await Cliente.findAllWithStats({
-      soloActivos: soloActivos === 'true'
+      soloActivos: soloActivos === 'true' || activos === 'true' || activo === 'true'
     });
     // 2. Delegar a la Vista
+    return ClienteView.renderList(res, clientes);
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Obtener únicamente el listado de clientes activos
+ */
+export async function getClientesActivos(req, res, next) {
+  try {
+    const clientes = await Cliente.findActivos();
     return ClienteView.renderList(res, clientes);
   } catch (error) {
     next(error);
@@ -209,7 +221,8 @@ export async function updateCliente(req, res, next) {
       message: 'Información del cliente actualizada exitosamente',
       cliente: {
         ...updated,
-        tiene_clave_sol: Boolean(updated.clave_sol && updated.clave_sol.trim().length > 0)
+        tiene_clave_sol: Boolean(updated.clave_sol && updated.clave_sol.trim().length > 0),
+        tiene_sunat_client_secret: Boolean(updated.sunat_client_secret && updated.sunat_client_secret.trim().length > 0)
       }
     });
   } catch (error) {

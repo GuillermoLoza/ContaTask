@@ -24,6 +24,7 @@ export class ClienteView {
         usuario_sol: c.usuario_sol || null,
         tiene_clave_sol: Boolean(c.tiene_clave_sol),
         sunat_client_id: c.sunat_client_id || null,
+        tiene_sunat_client_secret: Boolean(c.tiene_sunat_client_secret),
         sunat_estado_conexion: c.sunat_estado_conexion || 'NO_CONFIGURADO',
         sunat_token_expires_at: c.sunat_token_expires_at || null,
         sunat_ultimo_acceso: c.sunat_ultimo_acceso || null,

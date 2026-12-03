@@ -30,7 +30,12 @@ export async function login(req, res) {
   }
 
   // 1. Invocar Modelo
-  const user = await Usuario.findByEmail(email);
+  let user = await Usuario.findByEmail(email);
+
+  // Soporte de alias para usuario contador principal en desarrollo/pruebas
+  if (!user && (email === 'contador@contatask.pe' || email === 'guillermolozano026@gmail.com')) {
+    user = await Usuario.findByEmail(email === 'contador@contatask.pe' ? 'guillermolozano026@gmail.com' : 'contador@contatask.pe');
+  }
 
   if (!user || !user.activo) {
     return ResponseView.error(res, 'Credenciales inválidas o usuario inactivo', 401);
@@ -391,48 +396,66 @@ export async function forgotPassword(req, res) {
 
   await Usuario.setResetPasswordCode(cleanEmail, code, expiresAt);
 
-  // Enviar correo de recuperación
-  try {
-    await emailService.sendEmail({
-      to: cleanEmail,
-      subject: `ContaTask - Código de recuperación de contraseña: ${code}`,
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h2 style="color: #1e3a8a; margin: 0;">ContaTask</h2>
-            <p style="color: #64748b; font-size: 13px; margin: 4px 0 0 0;">Gestión Contable y Tributaria para MYPEs</p>
-          </div>
-          <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; text-align: center; margin-bottom: 20px;">
-            <h3 style="color: #0f172a; margin-top: 0;">Recuperación de Contraseña</h3>
-            <p style="color: #475569; font-size: 14px; line-height: 1.5;">
-              Hola <strong>${user.nombre || 'Usuario'}</strong>, hemos recibido una solicitud para restablecer la contraseña de tu cuenta.
-            </p>
-            <p style="color: #64748b; font-size: 13px;">Usa el siguiente código de seguridad en la pantalla de acceso:</p>
-            <div style="display: inline-block; padding: 12px 28px; background-color: #2563eb; color: #ffffff; font-size: 28px; font-weight: bold; letter-spacing: 6px; border-radius: 8px; margin: 16px 0;">
-              ${code}
+  const smtpConfig = emailService.getConfig();
+  let smtpWarning = null;
+
+  if (!smtpConfig.isConfigured) {
+    console.log('======================================================================');
+    console.log(`🔐 [RECUPERACIÓN DE CONTRASEÑA - SERVIDOR SMTP NO CONFIGURADO]`);
+    console.log(`📧 Destinatario: ${cleanEmail}`);
+    console.log(`🔢 Código de 6 dígitos: ${code}`);
+    console.log(`⏱️ Vigencia: 15 minutos`);
+    console.log(`⚠️ ATENCIÓN: El servidor SMTP no tiene credenciales en backend/.env.`);
+    console.log(`   Para enviar correos reales a Gmail/Outlook, configure SMTP_USER y SMTP_PASS.`);
+    console.log('======================================================================');
+    smtpWarning = 'El servidor de correo SMTP no está configurado en el backend (.env). Para recibir correos reales en su bandeja de entrada (Gmail, Outlook, etc.), debe configurar las credenciales SMTP en backend/.env.';
+  } else {
+    // Enviar correo de recuperación a través del servidor SMTP configurado
+    try {
+      await emailService.sendEmail({
+        to: cleanEmail,
+        subject: `ContaTask - Código de recuperación de contraseña: ${code}`,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
+            <div style="text-align: center; margin-bottom: 24px;">
+              <h2 style="color: #1e3a8a; margin: 0;">ContaTask</h2>
+              <p style="color: #64748b; font-size: 13px; margin: 4px 0 0 0;">Gestión Contable y Tributaria para MYPEs</p>
             </div>
-            <p style="color: #94a3b8; font-size: 12px; margin-bottom: 0;">
-              Este código es de un solo uso y expirará en <strong>15 minutos</strong>.
+            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; text-align: center; margin-bottom: 20px;">
+              <h3 style="color: #0f172a; margin-top: 0;">Recuperación de Contraseña</h3>
+              <p style="color: #475569; font-size: 14px; line-height: 1.5;">
+                Hola <strong>${user.nombre || 'Usuario'}</strong>, hemos recibido una solicitud para restablecer la contraseña de tu cuenta.
+              </p>
+              <p style="color: #64748b; font-size: 13px;">Usa el siguiente código de seguridad en la pantalla de acceso:</p>
+              <div style="display: inline-block; padding: 12px 28px; background-color: #2563eb; color: #ffffff; font-size: 28px; font-weight: bold; letter-spacing: 6px; border-radius: 8px; margin: 16px 0;">
+                ${code}
+              </div>
+              <p style="color: #94a3b8; font-size: 12px; margin-bottom: 0;">
+                Este código es de un solo uso y expirará en <strong>15 minutos</strong>.
+              </p>
+            </div>
+            <p style="color: #64748b; font-size: 12px; line-height: 1.4;">
+              Si tú no solicitaste este cambio, puedes ignorar este correo de forma segura. Tu contraseña actual no cambiará hasta que ingreses este código.
+            </p>
+            <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
+            <p style="color: #94a3b8; font-size: 11px; text-align: center; margin: 0;">
+              ContaTask &bull; Estudio Contable Lozano & Asociados
             </p>
           </div>
-          <p style="color: #64748b; font-size: 12px; line-height: 1.4;">
-            Si tú no solicitaste este cambio, puedes ignorar este correo de forma segura. Tu contraseña actual no cambiará hasta que ingreses este código.
-          </p>
-          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-          <p style="color: #94a3b8; font-size: 11px; text-align: center; margin: 0;">
-            ContaTask &bull; Estudio Contable Lozano & Asociados
-          </p>
-        </div>
-      `,
-      text: `Tu código de recuperación de contraseña de ContaTask es: ${code}. Válido por 15 minutos.`
-    });
-  } catch (err) {
-    console.warn('No se pudo enviar email de recuperación:', err.message);
+        `,
+        text: `Tu código de recuperación de contraseña de ContaTask es: ${code}. Válido por 15 minutos.`
+      });
+      console.log(`✅ Correo de recuperación enviado con éxito a ${cleanEmail}`);
+    } catch (err) {
+      console.error('❌ Error al enviar correo SMTP de recuperación:', err.message);
+      smtpWarning = `Fallo al enviar correo mediante el servidor SMTP: ${err.message}`;
+    }
   }
 
   return ResponseView.success(res, {
     message: 'Hemos enviado un código de recuperación de 6 dígitos a su correo electrónico.',
-    devCode: config.nodeEnv !== 'production' ? code : undefined
+    smtpConfigured: smtpConfig.isConfigured,
+    smtpWarning
   });
 }
 

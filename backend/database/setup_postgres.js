@@ -42,6 +42,14 @@ const DB_PORT = parseInt(process.env.DB_PORT || '5432', 10);
 const DB_USER = process.env.DB_USER || 'postgres';
 const DB_PASSWORD = process.env.DB_PASSWORD || 'postgres';
 const DB_NAME = process.env.DB_NAME || 'contatask_db';
+const isLocalHost = ['localhost', '127.0.0.1', '::1'].includes(DB_HOST.toLowerCase());
+const DB_SSL = process.env.DB_SSL === 'true'
+  ? { rejectUnauthorized: false }
+  : process.env.DB_SSL === 'false'
+    ? false
+    : isLocalHost
+      ? false
+      : { rejectUnauthorized: false };
 
 console.log('============================================================');
 console.log('🐘 CONTATASK - INICIALIZADOR DE BASE DE DATOS POSTGRESQL');
@@ -59,7 +67,8 @@ async function run() {
     port: DB_PORT,
     user: DB_USER,
     password: DB_PASSWORD,
-    database: 'postgres'
+    database: 'postgres',
+    ssl: DB_SSL
   });
 
   try {
@@ -94,7 +103,8 @@ async function run() {
     port: DB_PORT,
     user: DB_USER,
     password: DB_PASSWORD,
-    database: DB_NAME
+    database: DB_NAME,
+    ssl: DB_SSL
   });
 
   try {
