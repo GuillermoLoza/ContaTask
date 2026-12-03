@@ -989,23 +989,40 @@ export const api = {
       body: JSON.stringify({ ambiente })
     }),
 
-  excluirSireComprobante: (comprobanteId: number, motivo?: string): Promise<{ success: boolean; comprobante: SireComprobante }> =>
+  excluirSireComprobante: (
+    comprobanteId: number,
+    motivo?: string,
+    options?: { excluirEnSunat?: boolean; fase?: "propuesta" | "preliminar"; ambiente?: "prod" | "beta" }
+  ): Promise<{ success: boolean; message?: string; warning?: string | null; comprobante: SireComprobante; sunat?: any }> =>
     request(`/sire/comprobantes/${comprobanteId}/excluir`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ motivo })
+      body: JSON.stringify({
+        motivo,
+        excluirEnSunat: options?.excluirEnSunat ?? true,
+        fase: options?.fase,
+        ambiente: options?.ambiente ?? "prod"
+      })
     }),
 
-  incluirSireComprobante: (comprobanteId: number): Promise<{ success: boolean; comprobante: SireComprobante }> =>
+  incluirSireComprobante: (
+    comprobanteId: number,
+    options?: { incluirEnSunat?: boolean; ambiente?: "prod" | "beta" }
+  ): Promise<{ success: boolean; message?: string; warning?: string | null; comprobante: SireComprobante; sunat?: any }> =>
     request(`/sire/comprobantes/${comprobanteId}/incluir`, {
-      method: "PATCH"
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        incluirEnSunat: options?.incluirEnSunat ?? true,
+        ambiente: options?.ambiente ?? "prod"
+      })
     }),
 
   agregarSireComprobanteManual: (
     clienteId: number | string,
     periodo: string,
     data: any
-  ): Promise<{ success: boolean; message?: string; comprobante: SireComprobante; sunat?: any }> =>
+  ): Promise<{ success: boolean; message?: string; warning?: string | null; comprobante: SireComprobante; sunat?: any }> =>
     request(`/sire/${clienteId}/comprobantes/manual?periodo=${periodo}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1022,7 +1039,7 @@ export const api = {
       fase?: "propuesta" | "preliminar";
       ambiente?: "prod" | "beta";
     }
-  ): Promise<{ success: boolean; message: string; totalImportados: number; sunat?: any }> =>
+  ): Promise<{ success: boolean; message: string; warning?: string | null; totalImportados: number; sunat?: any }> =>
     request(`/sire/${clienteId}/comprobantes/importar-txt`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1032,7 +1049,7 @@ export const api = {
   eliminarSireComprobante: (
     comprobanteId: number,
     opciones?: { eliminarEnSunat?: boolean; fase?: "propuesta" | "preliminar"; ambiente?: "prod" | "beta" }
-  ): Promise<{ success: boolean; message: string; deletedId: number; sunat?: any }> => {
+  ): Promise<{ success: boolean; message: string; warning?: string | null; deletedId: number; sunat?: any }> => {
     const params = new URLSearchParams();
     if (opciones?.eliminarEnSunat) params.set("eliminarEnSunat", "true");
     if (opciones?.fase) params.set("fase", opciones.fase);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   FileText,
   Calculator,
@@ -68,7 +68,8 @@ export default function ContadorSirePage() {
 
   // Estados de Selección y Flujo TO-BE (6 Pasos del Proceso de Tributación 1)
   const [selectedClienteId, setSelectedClienteId] = useState<number | null>(null);
-  const [selectedPeriodo, setSelectedPeriodo] = useState<string>(periodoFiscalActivo || "2026-08");
+  const [selectedPeriodo, setSelectedPeriodo] = useState<string>(periodoFiscalActivo || "");
+  const sireLoadSeqRef = useRef(0);
   const [periodosLocales, setPeriodosLocales] = useState<PeriodoFiscal[]>([]);
   const [periodoSeleccionadoManualmente, setPeriodoSeleccionadoManualmente] = useState<boolean>(false);
   const [pasoActual, setPasoActual] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
@@ -148,6 +149,7 @@ export default function ContadorSirePage() {
 
   // Notificaciones & Feedback UI
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const clientesActivos = useMemo(() => {
@@ -169,14 +171,24 @@ export default function ContadorSirePage() {
   // Cargar periodos fiscales desde datos maestros de la base de datos
   useEffect(() => {
     let isMounted = true;
+    const periodoActualFallback = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    };
     api.getPeriodosFiscales()
       .then((res) => {
-        if (isMounted && res?.periodos && res.periodos.length > 0) {
+        if (!isMounted) return;
+        if (res?.periodos && res.periodos.length > 0) {
           setPeriodosLocales(res.periodos);
+        } else if (!periodoFiscalActivo) {
+          setSelectedPeriodo((prev) => prev || periodoActualFallback());
         }
       })
       .catch((err) => {
         console.warn("Aviso al consultar periodos fiscales en SIRE:", err);
+        if (isMounted && !periodoFiscalActivo) {
+          setSelectedPeriodo((prev) => prev || periodoActualFallback());
+        }
       });
     return () => {
       isMounted = false;
@@ -220,7 +232,7 @@ export default function ContadorSirePage() {
   }, [listaPeriodos]);
 
   useEffect(() => {
-    if (!clienteSeleccionado) return;
+    if (!clienteSeleccionado || !selectedPeriodo) return;
     cargarSire();
     cargarEstadosAmbosLibros();
     cargarLiquidacion();
@@ -290,14 +302,21 @@ export default function ContadorSirePage() {
     }
   };
 
+  const showWarning = (msg: string) => {
+    setWarningMsg(msg);
+    setTimeout(() => setWarningMsg(null), 8500);
+  };
+
   // ==========================================
   // MÉTODOS SIRE
   // ==========================================
   const cargarSire = async () => {
-    if (!clienteSeleccionado) return;
+    if (!clienteSeleccionado || !selectedPeriodo) return;
+    const seq = ++sireLoadSeqRef.current;
     setSireLoading(true);
     try {
       const res = await api.getSirePropuesta(clienteSeleccionado.id, selectedPeriodo, sireTipo);
+      if (seq !== sireLoadSeqRef.current) return;
       if (res && res.propuesta) {
         setSirePropuesta(res.propuesta);
         setSireComprobantes(res.comprobantes || []);
@@ -308,9 +327,12 @@ export default function ContadorSirePage() {
         setSireMetricas(null);
       }
     } catch (err: any) {
+      if (seq !== sireLoadSeqRef.current) return;
       console.error(err);
     } finally {
-      setSireLoading(false);
+      if (seq === sireLoadSeqRef.current) {
+        setSireLoading(false);
+      }
     }
   };
 
@@ -432,11 +454,18 @@ export default function ContadorSirePage() {
   const handleExcluirConfirm = async () => {
     if (!comprobanteToExcluir) return;
     try {
-      await api.excluirSireComprobante(comprobanteToExcluir.id, motivoExclusion);
+      const res = await api.excluirSireComprobante(comprobanteToExcluir.id, motivoExclusion, {
+        excluirEnSunat: true,
+        ambiente: sireAmbiente
+      });
       setModalExcluirOpen(false);
       setComprobanteToExcluir(null);
-      showNotification("Comprobante excluido del registro tributario correctamente.");
-      cargarSire();
+      if (res.warning) {
+        showWarning(res.warning);
+      } else {
+        showNotification(res.message || "Comprobante excluido directamente en SUNAT SIRE.");
+      }
+      await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al excluir comprobante", true);
     }
@@ -444,9 +473,16 @@ export default function ContadorSirePage() {
 
   const handleIncluir = async (comp: SireComprobante) => {
     try {
-      await api.incluirSireComprobante(comp.id);
-      showNotification("Comprobante reincorporado al registro fiscal.");
-      cargarSire();
+      const res = await api.incluirSireComprobante(comp.id, {
+        incluirEnSunat: true,
+        ambiente: sireAmbiente
+      });
+      if (res.warning) {
+        showWarning(res.warning);
+      } else {
+        showNotification(res.message || "Comprobante reincorporado directamente en SUNAT SIRE.");
+      }
+      await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al reincorporar comprobante", true);
     }
@@ -466,7 +502,11 @@ export default function ContadorSirePage() {
         setApiTicketConsulta(res.sunat.numTicket);
         setApiDirectaResult(res.sunat);
       }
-      showNotification(res.message || "Comprobante agregado con éxito.");
+      if (res.warning) {
+        showWarning(res.warning);
+      } else {
+        showNotification(res.message || "Comprobante agregado con éxito.");
+      }
       await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al registrar comprobante en SIRE", true);
@@ -496,7 +536,11 @@ export default function ContadorSirePage() {
         setApiTicketConsulta(res.sunat.numTicket);
         setApiDirectaResult(res.sunat);
       }
-      showNotification(res.message);
+      if (res.warning) {
+        showWarning(res.warning);
+      } else {
+        showNotification(res.message);
+      }
       await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al importar comprobantes TXT", true);
@@ -516,7 +560,11 @@ export default function ContadorSirePage() {
       });
       setModalEliminarOpen(false);
       setComprobanteToEliminar(null);
-      showNotification(res.message);
+      if (res.warning) {
+        showWarning(res.warning);
+      } else {
+        showNotification(res.message);
+      }
       await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
       showNotification(err.message || "Error al eliminar comprobante", true);
@@ -754,6 +802,12 @@ export default function ContadorSirePage() {
           <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
             <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
             <span className="text-sm font-medium">{successMsg}</span>
+          </div>
+        )}
+        {warningMsg && (
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
+            <AlertTriangle className="w-5 h-5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="text-sm font-medium">{warningMsg}</span>
           </div>
         )}
         {errorMsg && (
@@ -999,15 +1053,6 @@ export default function ContadorSirePage() {
                     Descargar TXT
                   </Button>
                 )}
-
-                <Button
-                  size="sm"
-                  onClick={() => setPasoActual(2)}
-                  className="gap-1.5 bg-blue-600 text-white"
-                >
-                  Siguiente: Preliminar
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
               </div>
             </div>
 
@@ -1267,7 +1312,7 @@ export default function ContadorSirePage() {
                 )}
 
                 {/* COMPUERTA DE DECISIÓN PASO 1: ¿Existen facturas irregulares o faltan? */}
-                {sirePropuesta && (
+                {/*sirePropuesta && (
                   <div className="mt-5 p-4 rounded-xl border-2 border-dashed border-amber-300 dark:border-amber-700/70 bg-amber-50/70 dark:bg-amber-950/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
@@ -1281,7 +1326,7 @@ export default function ContadorSirePage() {
                           : "Todos los comprobantes han sido cruzados con el repositorio digital del cliente. Puedes agregar recibos faltantes o avanzar al Paso 2."}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
@@ -1310,9 +1355,21 @@ export default function ContadorSirePage() {
                       </Button>
                     </div>
                   </div>
-                )}
+                )*/}
               </CardContent>
             </Card>
+
+
+            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <Button
+                size="sm"
+                onClick={() => setPasoActual(2)}
+                className="bg-blue-600 text-white gap-1.5 font-semibold"
+              >
+                Generar Preliminar
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
         )}
 
@@ -1504,65 +1561,64 @@ export default function ContadorSirePage() {
             </Card>
           </div>
         )}
+      </div>
 
-        {/* ========================================================= */}
-        {/* MODAL: EXCLUIR COMPROBANTE NO DEDUCIBLE                   */}
-        {/* ========================================================= */}
-        {modalExcluirOpen && comprobanteToExcluir && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
-                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Ban className="w-5 h-5 text-rose-600" />
-                  Excluir Comprobante del Registro
-                </h3>
-                <button
-                  onClick={() => setModalExcluirOpen(false)}
-                  className="text-slate-400"
-                >
-                  ✕
-                </button>
-              </div>
+      {/* ========================================================= */}
+      {/* MODAL: EXCLUIR COMPROBANTE NO DEDUCIBLE                   */}
+      {/* ========================================================= */}
+      {modalExcluirOpen && comprobanteToExcluir && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
+              <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Ban className="w-5 h-5 text-rose-600" />
+                Excluir Comprobante del Registro
+              </h3>
+              <button
+                onClick={() => setModalExcluirOpen(false)}
+                className="text-slate-400"
+              >
+                ✕
+              </button>
+            </div>
 
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl space-y-1 text-xs">
-                <p>
-                  <strong>Comprobante:</strong> {comprobanteToExcluir.serie}-{comprobanteToExcluir.numero}
-                </p>
-                <p>
-                  <strong>Emisor:</strong> {comprobanteToExcluir.emisor_razon_social} ({comprobanteToExcluir.emisor_ruc})
-                </p>
-                <p>
-                  <strong>Monto Total:</strong> S/ {Number(comprobanteToExcluir.monto_total).toFixed(2)} (IGV: S/ {Number(comprobanteToExcluir.igv).toFixed(2)})
-                </p>
-              </div>
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl space-y-1 text-xs">
+              <p>
+                <strong>Comprobante:</strong> {comprobanteToExcluir.serie}-{comprobanteToExcluir.numero}
+              </p>
+              <p>
+                <strong>Emisor:</strong> {comprobanteToExcluir.emisor_razon_social} ({comprobanteToExcluir.emisor_ruc})
+              </p>
+              <p>
+                <strong>Monto Total:</strong> S/ {Number(comprobanteToExcluir.monto_total).toFixed(2)} (IGV: S/ {Number(comprobanteToExcluir.igv).toFixed(2)})
+              </p>
+            </div>
 
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold">Motivo de Exclusión / Irregularidad</Label>
-                <select
-                  value={motivoExclusion}
-                  onChange={(e) => setMotivoExclusion(e.target.value)}
-                  className="w-full text-xs rounded-lg p-2.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="Gasto personal / no deducible (Art. 44 LIR)">Gasto personal / no deducible (Art. 44 LIR)</option>
-                  <option value="Comprobante no corresponde al giro del negocio">Comprobante no corresponde al giro del negocio</option>
-                  <option value="Comprobante anulado en origen por el proveedor">Comprobante anulado en origen por el proveedor</option>
-                  <option value="Factura duplicada o registrada indebidamente">Factura duplicada o registrada indebidamente</option>
-                </select>
-              </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">Motivo de Exclusión / Irregularidad</Label>
+              <select
+                value={motivoExclusion}
+                onChange={(e) => setMotivoExclusion(e.target.value)}
+                className="w-full text-xs rounded-lg p-2.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="Gasto personal / no deducible (Art. 44 LIR)">Gasto personal / no deducible (Art. 44 LIR)</option>
+                <option value="Comprobante no corresponde al giro del negocio">Comprobante no corresponde al giro del negocio</option>
+                <option value="Comprobante anulado en origen por el proveedor">Comprobante anulado en origen por el proveedor</option>
+                <option value="Factura duplicada o registrada indebidamente">Factura duplicada o registrada indebidamente</option>
+              </select>
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" size="sm" onClick={() => setModalExcluirOpen(false)}>
-                  Cancelar
-                </Button>
-                <Button size="sm" onClick={handleExcluirConfirm} className="bg-rose-600 text-white">
-                  Confirmar Exclusión
-                </Button>
-              </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" size="sm" onClick={() => setModalExcluirOpen(false)}>
+                Cancelar
+              </Button>
+              <Button size="sm" onClick={handleExcluirConfirm} className="bg-rose-600 text-white">
+                Confirmar Exclusión
+              </Button>
             </div>
           </div>
-        )}
-
-      </div>
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* MODALES: AGREGAR COMPROBANTE, IMPORTAR TXT MASIVO, ELIMINAR */}

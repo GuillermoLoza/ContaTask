@@ -863,6 +863,12 @@ export class SunatSireApiClient {
         ? extra.campos_libres.map((x) => String(x || ''))
         : (extra.campos_libres ? [String(extra.campos_libres)] : []);
 
+      const rawSerie = String(c.serie || '').trim().toUpperCase();
+      const tipoCdp = String(c.tipo_comprobante || '01').padStart(2, '0');
+      const serieFmt = /^\d{1,3}$/.test(rawSerie) && ['01', '03', '04', '07', '08', '12', '87', '88'].includes(tipoCdp)
+        ? rawSerie.padStart(4, '0')
+        : rawSerie;
+
       if (isRvie) {
         return [
           cliente.ruc || '',
@@ -871,8 +877,8 @@ export class SunatSireApiClient {
           c.cod_car || '',
           fEmi,
           fVcto,
-          c.tipo_comprobante || '01',
-          c.serie || '',
+          tipoCdp,
+          serieFmt,
           c.numero || '',
           extra.nro_final_rango || '',
           c.tipo_doc_identidad || '6',
@@ -917,8 +923,8 @@ export class SunatSireApiClient {
         c.cod_car || '',
         fEmi,
         fVcto,
-        c.tipo_comprobante || '01',
-        c.serie || '',
+        tipoCdp,
+        serieFmt,
         extra.anio_emision || '',
         c.numero || '',
         extra.nro_final_rango || '',
@@ -1136,6 +1142,7 @@ export class SunatSireApiClient {
         },
         onSuccess: () => {
           const { numTicket, rawParsed } = this._parsearTicketTus(lastBody);
+          console.log('numTicket', numTicket)
           finishResolve({
             success: true,
             urlConsultada: uploadCreationUrl,
@@ -1182,8 +1189,8 @@ export class SunatSireApiClient {
     const codProceso = isPreliminar ? '4' : '1';
     const rawCorr = correlativo !== null && correlativo !== undefined
       ? Number(String(correlativo).replace(/\D/g, ''))
-      : 1;
-    let corrNum = Number.isFinite(rawCorr) && rawCorr >= 1 ? ((rawCorr - 1) % 99) + 1 : 1;
+      : Date.now();
+    let corrNum = Number.isFinite(rawCorr) && rawCorr >= 1 ? rawCorr : Date.now();
 
     const domainBase = this.getDomainBase(ambiente);
     const endpointPath = isPreliminar
@@ -1231,8 +1238,108 @@ export class SunatSireApiClient {
 
     return {
       ...res,
+      correlativoUsado: corrNum,
       fecRecepcion: new Date().toISOString(),
       mensaje: `Comprobantes enviados vía API SUNAT (${isPreliminar ? 'Preliminar 5.7' : 'Propuesta 5.9'}). Ticket: ${res.numTicket || 'N/A'}`
+    };
+  }
+
+  /**
+   * 5.8 Servicio Web Api incluir-excluir comprobantes de la propuesta (codProceso=55) vía TUS.io
+   * accion: 'EXCLUIR' ('1') | 'INCLUIR' ('2')
+   */
+  static async incluirExcluirPropuestaTus({
+    token,
+    ruc,
+    razonSocial = '',
+    periodo,
+    tipoRegistro = 'RCE',
+    comprobantes = [],
+    accion = 'EXCLUIR',
+    correlativo = null,
+    ambiente = 'prod',
+    timeoutMs = 30000
+  }) {
+    if (!token) throw new Error('Token de acceso SUNAT requerido para incluir/excluir comprobantes.');
+    if (!Array.isArray(comprobantes) || comprobantes.length === 0) {
+      const err = new Error('Debe especificar al menos un comprobante para incluir/excluir en SUNAT.');
+      err.status = 422;
+      throw err;
+    }
+
+    const cleanRuc = String(ruc || '').replace(/\D/g, '');
+    const periodoClean = String(periodo || '').replace(/\D/g, '');
+    const isRvie = String(tipoRegistro || 'RCE').toUpperCase() === 'RVIE';
+    const codLibro = isRvie ? '140000' : '080000';
+    const tipoArchivo = isRvie ? 'RVIEINEX' : 'RCEINEX';
+    const indicador = String(accion).toUpperCase() === 'INCLUIR' ? '2' : '1';
+
+    const rawCorr = correlativo !== null && correlativo !== undefined
+      ? Number(String(correlativo).replace(/\D/g, ''))
+      : Date.now();
+    let corrNum = Number.isFinite(rawCorr) && rawCorr >= 1 ? rawCorr : Date.now();
+
+    // En 5.8 (RCEINEX / codProceso=55), SUNAT exige que solo vayan CAR (campo 4)
+    // e indicador E/I ('1' excluir / '2' incluir, campo 37); el resto debe ir vacío (error 404).
+    const txtContent = comprobantes
+      .map((c) => {
+        const totalCols = isRvie ? 40 : 41;
+        const cols = Array(totalCols).fill('');
+        cols[3] = String(c.cod_car || '');
+        cols[36] = indicador;
+        return cols.join('|');
+      })
+      .join('\r\n');
+
+    const domainBase = this.getDomainBase(ambiente);
+    const uploadCreationUrl = `${domainBase}/v1/contribuyente/migeigv/libros/rvierce/receptorpropuesta/web/propuesta/upload`;
+
+    let res;
+    let lastErr;
+    for (let intento = 0; intento < 3; intento++) {
+      const corr = String(corrNum);
+      const baseName = `${cleanRuc}-${tipoArchivo}-${periodoClean}-${corr}`;
+      const zipBuffer = this.empaquetarTxtEnZip(`${baseName}.txt`, txtContent);
+      try {
+        res = await this.subirArchivoTus({
+          token,
+          uploadCreationUrl,
+          zipBuffer,
+          filename: `${baseName}.zip`,
+          nomArchivoImportacion: `${baseName}.txt`,
+          ruc: cleanRuc,
+          periodo: periodoClean,
+          codOrigenEnvio: '2',
+          codProceso: '55',
+          codTipoCorrelativo: '01',
+          codLibro,
+          ambiente,
+          timeoutMs
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = `${err?.message || ''} ${err?.data?.raw || ''}`;
+        const matchCorr = msg.match(/correlativo deber[ií]a de ser\s+(\d+)/i);
+        if (err?.status === 422 && matchCorr) {
+          corrNum = Number(matchCorr[1]);
+          continue;
+        }
+        if (err?.status === 422 && /previamente enviado/i.test(msg)) {
+          corrNum += 1;
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!res) throw lastErr;
+
+    return {
+      ...res,
+      correlativoUsado: corrNum,
+      accion: indicador === '2' ? 'INCLUIR' : 'EXCLUIR',
+      fecRecepcion: new Date().toISOString(),
+      mensaje: `Comprobante(s) ${indicador === '2' ? 'reincorporados (incluidos)' : 'excluidos'} en SUNAT SIRE (5.8). Ticket: ${res.numTicket || 'N/A'}`
     };
   }
 

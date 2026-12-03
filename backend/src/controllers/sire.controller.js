@@ -93,21 +93,59 @@ export class SireController {
   static async excluirComprobante(req, res) {
     try {
       const { comprobanteId } = req.params;
-      const { motivo } = req.body;
-      const comp = await SireService.excluirComprobante(comprobanteId, motivo);
-      res.json({ success: true, message: 'Comprobante excluido de la propuesta.', comprobante: comp });
+      const { motivo, excluirEnSunat = true, fase, ambiente = 'prod' } = req.body || {};
+      const resultado = await SireService.excluirComprobante(comprobanteId, motivo, {
+        excluirEnSunat,
+        fase,
+        ambiente
+      });
+      res.json({
+        success: true,
+        message: resultado.sunat
+          ? 'Comprobante excluido directamente en SUNAT SIRE.'
+          : 'Comprobante excluido de la propuesta.',
+        warning: resultado.warning || null,
+        comprobante: resultado.comprobante,
+        sunat: resultado.sunat
+      });
     } catch (err) {
-      res.status(500).json({ success: false, error: err.message });
+      const httpStatus = err.status === 401 ? 502 : (err.status >= 400 && err.status < 600 ? err.status : 500);
+      res.status(httpStatus).json({
+        success: false,
+        error: err.message,
+        statusHttpSunat: err.status || null,
+        urlSunat: err.url || null,
+        rawSunat: err.data || null
+      });
     }
   }
 
   static async incluirComprobante(req, res) {
     try {
       const { comprobanteId } = req.params;
-      const comp = await SireService.incluirComprobante(comprobanteId);
-      res.json({ success: true, message: 'Comprobante reincorporado a la propuesta.', comprobante: comp });
+      const { incluirEnSunat = true, ambiente = 'prod' } = req.body || {};
+      const resultado = await SireService.incluirComprobante(comprobanteId, {
+        incluirEnSunat,
+        ambiente
+      });
+      res.json({
+        success: true,
+        message: resultado.sunat
+          ? 'Comprobante reincorporado directamente en SUNAT SIRE.'
+          : 'Comprobante reincorporado a la propuesta.',
+        warning: resultado.warning || null,
+        comprobante: resultado.comprobante,
+        sunat: resultado.sunat
+      });
     } catch (err) {
-      res.status(500).json({ success: false, error: err.message });
+      const httpStatus = err.status === 401 ? 502 : (err.status >= 400 && err.status < 600 ? err.status : 500);
+      res.status(httpStatus).json({
+        success: false,
+        error: err.message,
+        statusHttpSunat: err.status || null,
+        urlSunat: err.url || null,
+        rawSunat: err.data || null
+      });
     }
   }
 
@@ -122,6 +160,7 @@ export class SireController {
         message: resultado.sunat?.numTicket
           ? `Comprobante registrado y enviado a SUNAT SIRE. Ticket: ${resultado.sunat.numTicket}`
           : 'Comprobante agregado al registro SIRE de ContaTask.',
+        warning: resultado.warning || null,
         comprobante: resultado.comprobante,
         sunat: resultado.sunat
       });

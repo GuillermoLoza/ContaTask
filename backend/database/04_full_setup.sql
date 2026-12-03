@@ -289,12 +289,14 @@ CREATE TABLE IF NOT EXISTS sire_propuestas (
     ticket_sunat VARCHAR(50),
     origen_datos VARCHAR(50) DEFAULT 'CRUCE_INTERNO',
     api_diagnostico TEXT,
+    correlativo_envio INTEGER DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
 ALTER TABLE sire_propuestas ADD COLUMN IF NOT EXISTS origen_datos VARCHAR(50) DEFAULT 'CRUCE_INTERNO';
 ALTER TABLE sire_propuestas ADD COLUMN IF NOT EXISTS api_diagnostico TEXT;
+ALTER TABLE sire_propuestas ADD COLUMN IF NOT EXISTS correlativo_envio INTEGER DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_sire_propuestas_cliente_id ON sire_propuestas(cliente_id);
 CREATE INDEX IF NOT EXISTS idx_sire_propuestas_cliente_ruc ON sire_propuestas(cliente_ruc);

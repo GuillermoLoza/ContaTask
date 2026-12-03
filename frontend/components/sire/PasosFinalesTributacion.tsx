@@ -144,11 +144,8 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
         <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <Badge className="mb-1.5 bg-blue-100 text-blue-800 border-blue-200 text-[10px]">
-                Paso 2 TO-BE • Propuesta Preliminar y Control de Modificaciones
-              </Badge>
               <CardTitle className="text-base font-bold">
-                Generar y Enviar Propuesta Preliminar (¿Hay alguna modificación?)
+                Generar y Enviar Propuesta Preliminar
               </CardTitle>
               <CardDescription className="text-xs">
                 Genere el preliminar en SUNAT SIRE para el libro seleccionado o modifique/reemplace si aún faltan ajustes.
@@ -297,7 +294,7 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
         <div className="flex items-center justify-between pt-2">
           <Button type="button" variant="outline" onClick={() => setPasoActual(1)} className="gap-2 text-xs">
             <ArrowLeft className="h-4 w-4" />
-            Volver al Paso 1
+            Volver
           </Button>
           <Button
             type="button"

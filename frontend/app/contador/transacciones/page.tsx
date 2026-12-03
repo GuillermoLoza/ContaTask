@@ -53,7 +53,7 @@ export default function ContadorTransaccionesPage() {
             </div>
 
             <Badge variant="outline" className="text-xs font-mono">
-              {transaccionesFiltradas.length} operaciones filtradas
+              {transaccionesFiltradas.length} documentos filtrados
             </Badge>
           </div>
 

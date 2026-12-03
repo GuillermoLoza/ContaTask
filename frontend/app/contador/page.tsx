@@ -292,7 +292,7 @@ export default function ContadorInicioPage() {
               href="/contador/transacciones"
               className="inline-flex items-center text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 gap-1"
             >
-              Ver Matriz Completa ({transacciones.length}) <ArrowRight className="h-3.5 w-3.5" />
+              Ver todos ({transacciones.length}) <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
         </CardHeader>

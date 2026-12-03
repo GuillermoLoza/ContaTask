@@ -23,17 +23,17 @@ function createKnexInstance() {
   const ssl = resolveSslConfig();
   const connection = config.db.connectionString
     ? {
-        connectionString: config.db.connectionString,
-        ssl
-      }
+      connectionString: config.db.connectionString,
+      ssl
+    }
     : {
-        host: config.db.host,
-        port: config.db.port,
-        user: config.db.user,
-        password: config.db.password,
-        database: config.db.database,
-        ssl
-      };
+      host: config.db.host,
+      port: config.db.port,
+      user: config.db.user,
+      password: config.db.password,
+      database: config.db.database,
+      ssl
+    };
 
   return knex({
     client: 'pg',
@@ -313,6 +313,7 @@ export async function initDatabase() {
       table.string('ticket_sunat', 50).nullable();
       table.string('origen_datos', 50).defaultTo('CRUCE_INTERNO');
       table.text('api_diagnostico').nullable();
+      table.integer('correlativo_envio').defaultTo(0);
       table.timestamp('created_at').defaultTo(db.fn.now());
       table.timestamp('updated_at').defaultTo(db.fn.now());
     });
@@ -322,6 +323,12 @@ export async function initDatabase() {
       await db.schema.table('sire_propuestas', (table) => {
         table.string('origen_datos', 50).defaultTo('CRUCE_INTERNO');
         table.text('api_diagnostico').nullable();
+      });
+    }
+    const hasCorrelativo = await db.schema.hasColumn('sire_propuestas', 'correlativo_envio');
+    if (!hasCorrelativo) {
+      await db.schema.table('sire_propuestas', (table) => {
+        table.integer('correlativo_envio').defaultTo(0);
       });
     }
   }
