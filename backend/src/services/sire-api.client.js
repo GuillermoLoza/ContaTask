@@ -1,4 +1,6 @@
+import { Readable } from 'node:stream';
 import AdmZip from 'adm-zip';
+import * as tus from 'tus-js-client';
 
 /**
  * Cliente de Integración Oficial con el Servicio Web API SUNAT SIRE
@@ -758,56 +760,598 @@ export class SunatSireApiClient {
   }
 
   /**
-   * Funcionalidad 2 (Oficial SUNAT): Reemplazar Propuesta
+   * Catálogo oficial de Tipos de Comprobante de Pago permitidos en SUNAT SIRE (Manual v22 p. 57, 58, 90)
+   */
+  static TIPOS_COMPROBANTE_SIRE = [
+    { codigo: '01', nombre: 'Factura' },
+    { codigo: '03', nombre: 'Boleta de Venta' },
+    { codigo: '04', nombre: 'Liquidación de Compra' },
+    { codigo: '05', nombre: 'Boleto de Transporte Aéreo' },
+    { codigo: '06', nombre: 'Carta de Porte Aéreo' },
+    { codigo: '07', nombre: 'Nota de Crédito' },
+    { codigo: '08', nombre: 'Nota de Débito' },
+    { codigo: '11', nombre: 'Póliza emitida por Bolsas de Valores' },
+    { codigo: '12', nombre: 'Ticket o Cinta emitido por Máquina Registradora' },
+    { codigo: '13', nombre: 'Documento emitido por Bancos, Financieras y Seguros' },
+    { codigo: '14', nombre: 'Recibo por Servicios Públicos (Luz, Agua, Teléfono)' },
+    { codigo: '15', nombre: 'Boleto de Transporte Urbano / Interprovincial' },
+    { codigo: '16', nombre: 'Boleto de Viaje - Transporte Terrestre Interprovincial' },
+    { codigo: '18', nombre: 'Documentos emitidos por AFP' },
+    { codigo: '21', nombre: 'Conocimiento de Embarque por Transporte Marítimo' },
+    { codigo: '24', nombre: 'Certificado de Pago de Regalías (PERUPETRO)' },
+    { codigo: '25', nombre: 'Documento de Atribución (Ley IGV)' },
+    { codigo: '27', nombre: 'Seguro Complementario de Trabajo de Riesgo' },
+    { codigo: '28', nombre: 'Tarifa Unificada de Uso de Aeropuerto (CORPAC)' },
+    { codigo: '30', nombre: 'Documentos emitidos por Empresas Adquirentes (Tarjetas)' },
+    { codigo: '32', nombre: 'Documentos emitidos por Concesionarias de Gas Natural' },
+    { codigo: '34', nombre: 'Documento del Operador (Sociedades Irregulares)' },
+    { codigo: '35', nombre: 'Documento del Partícipe' },
+    { codigo: '36', nombre: 'Recibo de Distribución de Gas Natural' },
+    { codigo: '37', nombre: 'Documentos que emitan los Concesionarios Rev. Técnica' },
+    { codigo: '42', nombre: 'Documentos emitidos por Empresas Adq. Productos' },
+    { codigo: '43', nombre: 'Boleto de Compañías de Aviación no regular' },
+    { codigo: '44', nombre: 'Boleto emitido por Servicio Ferroviario Público' },
+    { codigo: '45', nombre: 'Documentos emitidos por Centros Educativos y Culturales' },
+    { codigo: '48', nombre: 'Comprobante de Operaciones - Ley 29972' },
+    { codigo: '49', nombre: 'Constancia de Depósito - IVAP' },
+    { codigo: '50', nombre: 'Declaración Única de Aduanas (DAM) - Importación' },
+    { codigo: '52', nombre: 'Despacho Simplificado de Importación (DSI)' },
+    { codigo: '55', nombre: 'Boleto de Transporte Ferroviario (BVME)' },
+    { codigo: '56', nombre: 'Comprobante de Pago SEAE' },
+    { codigo: '87', nombre: 'Nota de Crédito Especial' },
+    { codigo: '88', nombre: 'Nota de Débito Especial' },
+    { codigo: '00', nombre: 'Otros comprobantes autorizados' }
+  ];
+
+  static encodeTusMetadata(metaObj = {}) {
+    return Object.entries(metaObj)
+      .filter(([, v]) => v !== undefined && v !== null && String(v) !== '')
+      .map(([k, v]) => `${k} ${Buffer.from(String(v), 'utf8').toString('base64')}`)
+      .join(',');
+  }
+
+  static empaquetarTxtEnZip(txtFilename, txtContent) {
+    const zip = new AdmZip();
+    zip.addFile(txtFilename, Buffer.from(String(txtContent || ''), 'utf8'));
+    return zip.toBuffer();
+  }
+
+  /**
+   * Formatea una fecha a dd/mm/aaaa para archivos planos SUNAT SIRE
+   */
+  static formatearFechaDmy(fecha) {
+    if (!fecha) return '';
+    const s = String(fecha).trim();
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) return s;
+    const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    return '';
+  }
+
+  /**
+   * Construye contenido TXT (pipe '|') en formato oficial SUNAT SIRE RCE / RVIE
+   */
+  static construirContenidoTxtSunat(comprobantes = [], cliente = {}, periodo = '', tipoRegistro = 'RCE') {
+    const cleanPeriod = String(periodo || '').replace(/\D/g, '');
+    const isRvie = String(tipoRegistro || 'RCE').toUpperCase() === 'RVIE';
+    const numFmt = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n.toFixed(2) : '0.00';
+    };
+
+    return comprobantes.map((c) => {
+      const extra = (c.datos_adicionales && typeof c.datos_adicionales === 'object') ? c.datos_adicionales : {};
+      const fEmi = this.formatearFechaDmy(c.fecha_emision);
+      const fVcto = this.formatearFechaDmy(c.fecha_vcto);
+      const fMod = this.formatearFechaDmy(extra.fecha_emision_mod || extra.fecEmisionMod);
+      const moneda = String(c.moneda || 'PEN').toUpperCase();
+      const tc = moneda === 'PEN' ? '' : (Number.isFinite(Number(c.tipo_cambio)) && Number(c.tipo_cambio) > 0 ? Number(c.tipo_cambio).toFixed(3) : '1.000');
+
+      const baseGrav = numFmt(c.base_imponible);
+      const igvGrav = numFmt(c.igv);
+      const baseGravNoGrav = numFmt(extra.base_imponible_grav_no_grav ?? extra.mtoBIGravadaDGNG);
+      const igvGravNoGrav = numFmt(extra.igv_grav_no_grav ?? extra.mtoIgvIpmDGNG);
+      const baseNoGrav = numFmt(extra.base_imponible_no_grav ?? extra.mtoBIGravadaDNG);
+      const igvNoGrav = numFmt(extra.igv_no_grav ?? extra.mtoIgvIpmDNG);
+      const valorNoGrav = numFmt(extra.valor_adq_no_grav ?? extra.mtoValorAdqNG);
+      const isc = numFmt(extra.isc ?? extra.mtoISC);
+      const icbper = numFmt(extra.icbper ?? extra.mtoIcbper);
+      const otrosTrib = numFmt(extra.otros_tributos ?? extra.mtoOtrosTrib);
+      const totalCp = numFmt(c.monto_total);
+
+      const camposLibres = Array.isArray(extra.campos_libres)
+        ? extra.campos_libres.map((x) => String(x || ''))
+        : (extra.campos_libres ? [String(extra.campos_libres)] : []);
+
+      if (isRvie) {
+        return [
+          cliente.ruc || '',
+          cliente.razon_social || '',
+          cleanPeriod,
+          c.cod_car || '',
+          fEmi,
+          fVcto,
+          c.tipo_comprobante || '01',
+          c.serie || '',
+          c.numero || '',
+          extra.nro_final_rango || '',
+          c.tipo_doc_identidad || '6',
+          c.emisor_ruc || '',
+          c.emisor_razon_social || '',
+          numFmt(extra.valor_fact_expo),
+          baseGrav,
+          numFmt(extra.dscto_base_imp),
+          igvGrav,
+          numFmt(extra.dscto_igv),
+          numFmt(extra.mto_exonerado),
+          numFmt(extra.mto_inafecto),
+          isc,
+          '0.00',
+          '0.00',
+          icbper,
+          otrosTrib,
+          totalCp,
+          moneda,
+          tc,
+          fMod,
+          extra.tipo_cp_mod || '',
+          extra.serie_cp_mod || '',
+          extra.nro_cp_mod || '',
+          extra.id_proyecto || '',
+          extra.tipo_nota || '',
+          extra.est_comp || '1',
+          numFmt(extra.valor_fob_embarcado),
+          numFmt(extra.valor_op_gratuitas),
+          extra.tipo_operacion || '',
+          extra.dam_cp || '',
+          '',
+          ...camposLibres
+        ].join('|');
+      }
+
+      // Formato oficial RCE (41 columnas estándar + campos libres opcionales)
+      return [
+        cliente.ruc || '',
+        cliente.razon_social || '',
+        cleanPeriod,
+        c.cod_car || '',
+        fEmi,
+        fVcto,
+        c.tipo_comprobante || '01',
+        c.serie || '',
+        extra.anio_emision || '',
+        c.numero || '',
+        extra.nro_final_rango || '',
+        c.tipo_doc_identidad || '6',
+        c.emisor_ruc || '',
+        c.emisor_razon_social || '',
+        baseGrav,
+        igvGrav,
+        baseGravNoGrav,
+        igvGravNoGrav,
+        baseNoGrav,
+        igvNoGrav,
+        valorNoGrav,
+        isc,
+        icbper,
+        otrosTrib,
+        totalCp,
+        moneda,
+        tc,
+        fMod,
+        extra.tipo_cp_mod || '',
+        extra.serie_cp_mod || '',
+        extra.cod_dam_dsi || '',
+        extra.nro_cp_mod || '',
+        extra.clasif_bss_sss || '',
+        extra.id_proyecto || '',
+        extra.porc_participacion || '',
+        extra.imb || '',
+        extra.car_orig_ind || '',
+        extra.detraccion || '',
+        extra.tipo_nota || '',
+        extra.est_comp || '',
+        extra.incal || '',
+        ...camposLibres
+      ].join('|');
+    }).join('\r\n');
+  }
+
+  /**
+   * Construye un Error estructurado a partir de respuestas HTTP fallidas de TUS.io SUNAT
+   */
+  static _crearErrorTus(status, url, bodyText, fase, debugMeta = {}) {
+    let data = {};
+    try {
+      data = JSON.parse(bodyText);
+    } catch {
+      data = { raw: bodyText };
+    }
+    const rawMsg = typeof data.raw === 'string' && data.raw.trim() ? data.raw.trim() : '';
+    const msg = data.msg || data.message || data.errors?.[0]?.msg || rawMsg || `HTTP ${status}`;
+    const err = new Error(`Error TUS ${fase} SUNAT (${status}): ${msg}`);
+    err.status = status;
+    err.url = url;
+    err.data = { ...data, ...debugMeta };
+    return err;
+  }
+
+  /**
+   * Extrae numTicket y cuerpo parseado desde la respuesta final de TUS.io SUNAT
+   */
+  static _parsearTicketTus(rawText = '') {
+    let numTicket = String(rawText || '').trim().replace(/^"|"$/g, '');
+    let rawParsed = rawText;
+    try {
+      rawParsed = JSON.parse(rawText);
+      if (typeof rawParsed === 'object' && rawParsed !== null) {
+        numTicket = rawParsed.numTicket || rawParsed.ticket || numTicket;
+      } else if (typeof rawParsed === 'string' || typeof rawParsed === 'number') {
+        numTicket = String(rawParsed);
+      }
+    } catch { }
+    return { numTicket: numTicket || null, rawParsed };
+  }
+
+  /**
+   * Cliente protocolo TUS.io (Manual v22 Sección 6 y Anexo IV) para carga ZIP a SUNAT SIRE
+   * Endpoints:
+   * - Propuesta (5.3, 5.6, 5.8, 5.9): /libros/rvierce/receptorpropuesta/web/propuesta/upload
+   * - Preliminar (5.5, 5.7):         /libros/rvierce/receptorpreliminar/web/preliminar/upload
+   */
+  static async subirArchivoTus({
+    token,
+    uploadCreationUrl,
+    zipBuffer,
+    filename,
+    nomArchivoImportacion = null,
+    ruc,
+    periodo,
+    codProceso,
+    codLibro = '080000',
+    codTipoCorrelativo = '01',
+    codOrigenEnvio = '2',
+    filetype = 'application/zip',
+    timeoutMs = 30000
+  }) {
+    if (!token) throw new Error('Token de acceso SUNAT requerido para carga TUS.io.');
+
+    const buffer = Buffer.isBuffer(zipBuffer) ? zipBuffer : Buffer.from(zipBuffer || []);
+    if (buffer.length === 0) {
+      const err = new Error('El archivo ZIP para enviar a SUNAT está vacío (0 bytes).');
+      err.status = 422;
+      throw err;
+    }
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+      const err = new Error('El payload binario generado para TUS SUNAT no tiene cabecera ZIP válida.');
+      err.status = 422;
+      throw err;
+    }
+
+    const rucClean = String(ruc || '').replace(/\D/g, '');
+    if (!/^\d{11}$/.test(rucClean)) {
+      const err = new Error(`RUC inválido para carga TUS SUNAT: "${ruc || ''}". Se requieren 11 dígitos.`);
+      err.status = 422;
+      throw err;
+    }
+
+    const periodoClean = String(periodo || '').replace(/\D/g, '');
+    if (!/^\d{6}$/.test(periodoClean)) {
+      const err = new Error(`Periodo tributario inválido para carga TUS SUNAT: "${periodo || ''}". Formato requerido: AAAAMM.`);
+      err.status = 422;
+      throw err;
+    }
+
+    const filenameClean = String(filename || '').trim();
+    if (!/\.zip$/i.test(filenameClean)) {
+      const err = new Error(`Nombre de archivo TUS inválido ("${filenameClean}"). Debe terminar en .zip.`);
+      err.status = 422;
+      throw err;
+    }
+
+    const nomImportacion = String(nomArchivoImportacion || filenameClean).trim();
+    const codProcesoStr = String(codProceso || '').trim();
+    const codLibroStr = String(codLibro || '080000').trim();
+    const debugMeta = {
+      archivoEnviado: filenameClean,
+      nomArchivoImportacion: nomImportacion,
+      codProceso: codProcesoStr,
+      codLibro: codLibroStr
+    };
+
+    const metadata = {
+      filename: filenameClean,
+      filetype: String(filetype || 'application/zip').trim(),
+      numRuc: rucClean,
+      perTributario: periodoClean,
+      codOrigenEnvio: String(codOrigenEnvio || '2').trim(),
+      codProceso: codProcesoStr,
+      codTipoCorrelativo: String(codTipoCorrelativo || '01').trim(),
+      nomArchivoImportacion: nomImportacion,
+      codLibro: codLibroStr
+    };
+
+    const TusUpload = tus.Upload || tus.default?.Upload;
+    if (!TusUpload) {
+      throw new Error('No se pudo inicializar tus-js-client (Upload no disponible).');
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let lastStatus = 200;
+      let lastBody = '';
+      let lastMethod = 'POST';
+      let lastUrl = uploadCreationUrl;
+
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+
+      const finishResolve = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      const upload = new TusUpload(Readable.from(buffer), {
+        endpoint: uploadCreationUrl,
+        uploadSize: buffer.length,
+        chunkSize: 2 * 1024 * 1024,
+        retryDelays: null,
+        storeFingerprintForResuming: false,
+        headers: {
+          Authorization: `Bearer ${token}`
+        },
+        metadata,
+        onBeforeRequest: (req) => {
+          lastMethod = req.getMethod();
+          lastUrl = req.getURL();
+          if (lastMethod === 'PATCH') {
+            console.log('patchUrl', lastUrl);
+            console.log('patchFilename', filenameClean, 'nomArchivoImportacion', nomImportacion);
+          }
+        },
+        onAfterResponse: (req, res) => {
+          lastMethod = req.getMethod();
+          lastUrl = req.getURL();
+          lastStatus = res.getStatus();
+          lastBody = res.getBody() || '';
+          if (lastMethod === 'PATCH') {
+            console.log('lastStatus', lastStatus);
+            console.log('lastBody', lastBody);
+          }
+        },
+        onError: (err) => {
+          const resObj = err?.originalResponse;
+          const status = resObj?.getStatus?.() || lastStatus || 500;
+          const bodyText = resObj?.getBody?.() || lastBody || err?.message || '';
+          const reqUrl = err?.originalRequest?.getURL?.() || lastUrl || uploadCreationUrl;
+          const reqMethod = err?.originalRequest?.getMethod?.() || lastMethod;
+          const fase = reqMethod === 'POST' ? 'creación' : 'carga';
+          finishReject(this._crearErrorTus(status, reqUrl, bodyText, fase, debugMeta));
+        },
+        onSuccess: () => {
+          const { numTicket, rawParsed } = this._parsearTicketTus(lastBody);
+          finishResolve({
+            success: true,
+            urlConsultada: uploadCreationUrl,
+            uploadLocation: upload.url || lastUrl,
+            statusHttp: lastStatus || 200,
+            numTicket,
+            filename: filenameClean,
+            raw: rawParsed
+          });
+        }
+      });
+
+      const timer = setTimeout(() => {
+        try { upload.abort(); } catch { }
+        const timeoutErr = new Error(`Tiempo de espera agotado en carga TUS SUNAT (${timeoutMs / 1000}s).`);
+        timeoutErr.code = 'ETIMEDOUT';
+        timeoutErr.url = uploadCreationUrl;
+        finishReject(timeoutErr);
+      }, timeoutMs);
+
+      upload.start();
+    });
+  }
+
+  /**
+   * 5.9 / 5.7 Importar nuevos comprobantes en Propuesta (codProceso=1) o Preliminar (codProceso=4) vía TUS.io
+   */
+  static async importarComprobantesTus({
+    token,
+    ruc,
+    periodo,
+    tipoRegistro = 'RCE',
+    fase = 'propuesta',
+    txtContent,
+    correlativo = null,
+    ambiente = 'prod',
+    timeoutMs = 30000
+  }) {
+    const cleanRuc = String(ruc || '').replace(/\D/g, '');
+    const periodoClean = String(periodo).replace(/\D/g, '');
+    const isPreliminar = String(fase).toLowerCase() === 'preliminar';
+    const isRvie = String(tipoRegistro).toUpperCase() === 'RVIE';
+    const codLibro = isRvie ? '140000' : '080000';
+    const codProceso = isPreliminar ? '4' : '1';
+    const rawCorr = correlativo !== null && correlativo !== undefined
+      ? Number(String(correlativo).replace(/\D/g, ''))
+      : 1;
+    let corrNum = Number.isFinite(rawCorr) && rawCorr >= 1 ? ((rawCorr - 1) % 99) + 1 : 1;
+
+    const domainBase = this.getDomainBase(ambiente);
+    const endpointPath = isPreliminar
+      ? '/v1/contribuyente/migeigv/libros/rvierce/receptorpreliminar/web/preliminar/upload'
+      : '/v1/contribuyente/migeigv/libros/rvierce/receptorpropuesta/web/propuesta/upload';
+
+    const tipoArchivo = isRvie ? 'CPF' : 'CP';
+    let res;
+    let lastErr;
+    for (let intento = 0; intento < 3; intento++) {
+      const corr = String(corrNum);
+      const baseName = `${cleanRuc}-${tipoArchivo}-${periodoClean}-${corr}`;
+      const zipBuffer = this.empaquetarTxtEnZip(`${baseName}.txt`, txtContent);
+      try {
+        res = await this.subirArchivoTus({
+          token,
+          uploadCreationUrl: `${domainBase}${endpointPath}`,
+          zipBuffer,
+          filename: `${baseName}.zip`,
+          nomArchivoImportacion: `${baseName}.txt`,
+          ruc: cleanRuc,
+          periodo: periodoClean,
+          codProceso,
+          codLibro,
+          ambiente,
+          timeoutMs
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = `${err?.message || ''} ${err?.data?.raw || ''}`;
+        const matchCorr = msg.match(/correlativo deber[ií]a de ser\s+(\d+)/i);
+        if (err?.status === 422 && matchCorr) {
+          corrNum = Number(matchCorr[1]);
+          continue;
+        }
+        if (err?.status === 422 && /previamente enviado/i.test(msg)) {
+          corrNum += 1;
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!res) throw lastErr;
+
+    return {
+      ...res,
+      fecRecepcion: new Date().toISOString(),
+      mensaje: `Comprobantes enviados vía API SUNAT (${isPreliminar ? 'Preliminar 5.7' : 'Propuesta 5.9'}). Ticket: ${res.numTicket || 'N/A'}`
+    };
+  }
+
+  /**
+   * 5.3 Servicio Web Api importar reemplazo de la propuesta (Manual v22 p. 41-42) vía TUS.io
    */
   static async reemplazarPropuesta({
     token,
+    ruc,
     periodo,
     tipoRegistro = 'RCE',
     archivoNombre,
-    contenidoBase64,
-    totalComprobantes = 0,
+    txtContent = '',
+    contenidoBase64 = '',
     ambiente = 'prod',
-    timeoutMs = this.DEFAULT_TIMEOUT_MS
+    timeoutMs = 30000
   }) {
     if (!token) throw new Error('Token de acceso SUNAT requerido para Reemplazar Propuesta.');
 
     const periodoClean = String(periodo).replace(/\D/g, '');
-    const endpointTipo = tipoRegistro.toUpperCase() === 'RCE' ? 'compras' : 'ventas';
-    const baseUrl = this.getBaseSireUrl(ambiente);
-    const url = `${baseUrl}/${endpointTipo}/propuesta/${periodoClean}/reemplazar-propuesta`;
+    const isRvie = String(tipoRegistro).toUpperCase() === 'RVIE';
+    const codLibro = isRvie ? '140000' : '080000';
+    const codLibroArchivo = isRvie ? '140400' : '080400';
+    const cleanRuc = String(ruc || '').trim();
+    const defaultTxtName = `LE${cleanRuc}${periodoClean}00${codLibroArchivo}021112.txt`;
+    const zipFilename = archivoNombre && String(archivoNombre).endsWith('.zip')
+      ? String(archivoNombre)
+      : defaultTxtName.replace(/\.txt$/i, '.zip');
+
+    let zipBuffer;
+    if (contenidoBase64) {
+      const rawBuf = Buffer.from(contenidoBase64, 'base64');
+      const isZip = rawBuf.length >= 4 && rawBuf[0] === 0x50 && rawBuf[1] === 0x4b;
+      zipBuffer = isZip ? rawBuf : this.empaquetarTxtEnZip(zipFilename.replace(/\.zip$/i, '.txt'), rawBuf.toString('utf8'));
+    } else {
+      zipBuffer = this.empaquetarTxtEnZip(zipFilename.replace(/\.zip$/i, '.txt'), txtContent);
+    }
+
+    const domainBase = this.getDomainBase(ambiente);
+    const uploadCreationUrl = `${domainBase}/v1/contribuyente/migeigv/libros/rvierce/receptorpropuesta/web/propuesta/upload`;
+
+    const res = await this.subirArchivoTus({
+      token,
+      uploadCreationUrl,
+      zipBuffer,
+      filename: zipFilename,
+      ruc: cleanRuc,
+      periodo: periodoClean,
+      codProceso: '61',
+      codLibro,
+      timeoutMs
+    });
+
+    return {
+      ...res,
+      fecRecepcion: new Date().toISOString(),
+      mensaje: `Reemplazo de propuesta ${tipoRegistro} enviado vía TUS SUNAT. Ticket: ${res.numTicket || 'N/A'}`
+    };
+  }
+
+  /**
+   * 5.15 / 5.16 Eliminar comprobante en SUNAT (Propuesta DELETE / Preliminar POST) (Manual v22 p. 57-60)
+   */
+  static async eliminarComprobanteSunat({
+    token,
+    periodo,
+    comprobantes = [],
+    fase = 'propuesta',
+    tipoRegistro = 'RCE',
+    ambiente = 'prod',
+    timeoutMs = this.DEFAULT_TIMEOUT_MS
+  }) {
+    if (!token) throw new Error('Token de acceso SUNAT requerido para eliminar comprobante.');
+    if (!Array.isArray(comprobantes) || comprobantes.length === 0) {
+      const err = new Error('Debe especificar al menos un comprobante para eliminar en SUNAT.');
+      err.status = 422;
+      throw err;
+    }
+
+    const periodoClean = String(periodo).replace(/\D/g, '');
+    const libroPath = String(tipoRegistro).toUpperCase() === 'RVIE' ? 'rvie' : 'rce';
+    const isPreliminar = String(fase).toLowerCase() === 'preliminar';
+    const domainBase = this.getDomainBase(ambiente);
+
+    const url = isPreliminar
+      ? `${domainBase}/v1/contribuyente/migeigv/libros/${libroPath}/preliminar/web/comprobanteslibroscompras/${periodoClean}/eliminacomprobante`
+      : `${domainBase}/v1/contribuyente/migeigv/libros/${libroPath}/propuesta/web/propuestarce/${periodoClean}`;
+
+    const method = isPreliminar ? 'POST' : 'DELETE';
+    const bodyPayload = comprobantes.map(c => ({
+      codCar: String(c.codCar || c.cod_car || ''),
+      codTipoCDP: String(c.codTipoCDP || c.tipo_comprobante || '01'),
+      numSerieCDP: String(c.numSerieCDP || c.serie || ''),
+      numCDP: String(c.numCDP || c.numero || '')
+    }));
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
-        method: 'POST',
+        method,
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
           'Accept': 'application/json'
         },
-        body: JSON.stringify({
-          nomArchivo: archivoNombre || `LE${periodoClean}00${tipoRegistro === 'RCE' ? '080400' : '140400'}001111.zip`,
-          arcContenido: contenidoBase64 || '',
-          cntFilas: totalComprobantes
-        }),
+        body: JSON.stringify(bodyPayload),
         signal: controller.signal
       });
 
       clearTimeout(timer);
       const responseText = await response.text();
       let data = {};
-      try {
-        data = JSON.parse(responseText);
-      } catch {
-        data = { raw: responseText };
-      }
+      try { data = JSON.parse(responseText); } catch { data = { raw: responseText }; }
 
       if (!response.ok) {
-        const errorDesc = data.message || data.error || data.desError || `HTTP ${response.status}`;
-        const err = new Error(`Error en SUNAT Reemplazar Propuesta (${response.status}): ${errorDesc}`);
+        const errorDesc = data.errors?.[0]?.msg || data.msg || data.message || `HTTP ${response.status}`;
+        const err = new Error(`Error eliminando comprobante en SUNAT (${response.status}): ${errorDesc}`);
         err.status = response.status;
         err.url = url;
         err.data = data;
@@ -818,17 +1362,12 @@ export class SunatSireApiClient {
         success: true,
         urlConsultada: url,
         statusHttp: response.status,
-        numTicket: data.numTicket || data.ticket || null,
-        fecRecepcion: data.fecRecepcion || new Date().toISOString(),
-        codEstado: data.codEstado || null,
-        desEstado: data.desEstado || null,
-        mensaje: data.mensaje || `Estructura de reemplazo de ${tipoRegistro === 'RCE' ? 'Compras (RCE)' : 'Ventas (RVIE)'} enviada a SUNAT.`,
         raw: data
       };
     } catch (err) {
       clearTimeout(timer);
       if (err.name === 'AbortError') {
-        const timeoutErr = new Error(`Tiempo de espera agotado al reemplazar propuesta en SUNAT (${timeoutMs / 1000}s).`);
+        const timeoutErr = new Error(`Tiempo de espera agotado al eliminar comprobante en SUNAT (${timeoutMs / 1000}s).`);
         timeoutErr.code = 'ETIMEDOUT';
         timeoutErr.url = url;
         throw timeoutErr;
@@ -1098,7 +1637,10 @@ export class SunatSireApiClient {
       const fecVcto = parseFecha(idxFecVcto >= 0 ? cols[idxFecVcto] : cols[5]);
       const codTipoCDP = (idxTipoCdp >= 0 ? cols[idxTipoCdp] : cols[6]) || '01';
       const numSerieCDP = (idxSerie >= 0 ? cols[idxSerie] : cols[7]) || 'F001';
+      const anioEmision = !isRce ? '' : (cols[8] || '');
       const numCDP = (idxNumero >= 0 ? cols[idxNumero] : cols[isRce ? 9 : 8]) || '1';
+      const nroFinalRango = cols[isRce ? 10 : 9] || '';
+      const tipoDocIdentidad = (cols[isRce ? 11 : 10] || '6').trim() || '6';
       const numDoc = idxDocContraparte >= 0 ? cols[idxDocContraparte] : cols[isRce ? 12 : 11];
       const razon = idxRazonContraparte >= 0 ? cols[idxRazonContraparte] : cols[isRce ? 13 : 12];
       const bi = toNum(idxBi >= 0 ? cols[idxBi] : cols[14]);
@@ -1108,28 +1650,58 @@ export class SunatSireApiClient {
       const moneda = (idxMoneda >= 0 ? cols[idxMoneda] : cols[isRce ? 25 : 24]) || 'PEN';
       const tc = toNum(idxTc >= 0 ? cols[idxTc] : cols[isRce ? 26 : 25]) || 1;
 
-      comprobantes.push(
-        this.normalizarComprobante(
-          {
-            codTipoCDP,
-            numSerieCDP,
-            numCDP,
-            numDocIdentidadProveedor: numDoc,
-            nomRazonSocialProveedor: razon,
-            numDocIdentidadReceptor: numDoc,
-            nomRazonSocialReceptor: razon,
-            fecEmision: fecEmision || `${defaultPeriodo || '2026-08'}-10`,
-            fecVencPag: fecVcto,
-            codMoneda: /^[A-Z]{3}$/i.test(moneda) ? moneda : 'PEN',
-            tipoCambio: tc,
-            baseImponible: bi,
-            igv,
-            total,
-            codCar
-          },
-          { tipoRegistro, clienteRuc, defaultPeriodo }
-        )
+      const norm = this.normalizarComprobante(
+        {
+          codTipoCDP,
+          numSerieCDP,
+          numCDP,
+          numDocIdentidadProveedor: numDoc,
+          nomRazonSocialProveedor: razon,
+          numDocIdentidadReceptor: numDoc,
+          nomRazonSocialReceptor: razon,
+          fecEmision: fecEmision || `${defaultPeriodo || '2026-08'}-10`,
+          fecVencPag: fecVcto,
+          codMoneda: /^[A-Z]{3}$/i.test(moneda) ? moneda : 'PEN',
+          tipoCambio: tc,
+          baseImponible: bi,
+          igv,
+          total,
+          codCar
+        },
+        { tipoRegistro, clienteRuc, defaultPeriodo }
       );
+
+      norm.tipo_doc_identidad = tipoDocIdentidad;
+      if (isRce) {
+        norm.datos_adicionales = {
+          anio_emision: anioEmision || undefined,
+          nro_final_rango: nroFinalRango || undefined,
+          base_imponible_grav_no_grav: toNum(cols[16]) || undefined,
+          igv_grav_no_grav: toNum(cols[17]) || undefined,
+          base_imponible_no_grav: toNum(cols[18]) || undefined,
+          igv_no_grav: toNum(cols[19]) || undefined,
+          valor_adq_no_grav: toNum(cols[20]) || undefined,
+          isc: toNum(cols[21]) || undefined,
+          icbper: toNum(cols[22]) || undefined,
+          otros_tributos: toNum(cols[23]) || undefined,
+          fecha_emision_mod: cols[27] || undefined,
+          tipo_cp_mod: cols[28] || undefined,
+          serie_cp_mod: cols[29] || undefined,
+          cod_dam_dsi: cols[30] || undefined,
+          nro_cp_mod: cols[31] || undefined,
+          clasif_bss_sss: cols[32] || undefined,
+          id_proyecto: cols[33] || undefined,
+          porc_participacion: cols[34] || undefined,
+          imb: cols[35] || undefined,
+          car_orig_ind: cols[36] || undefined,
+          detraccion: cols[37] || undefined,
+          tipo_nota: cols[38] || undefined,
+          est_comp: cols[39] || undefined,
+          incal: cols[40] || undefined,
+          campos_libres: cols.length > 41 ? cols.slice(41).filter(Boolean) : undefined
+        };
+      }
+      comprobantes.push(norm);
     }
 
     return comprobantes;

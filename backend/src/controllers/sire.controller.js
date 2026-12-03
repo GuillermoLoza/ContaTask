@@ -1,6 +1,10 @@
 import { SireService } from '../services/sire.service.js';
+import { SunatSireApiClient } from '../services/sire-api.client.js';
 
 export class SireController {
+  static getTiposComprobante(req, res) {
+    res.json({ success: true, tipos: SunatSireApiClient.TIPOS_COMPROBANTE_SIRE });
+  }
   static async getPropuesta(req, res) {
     try {
       const { clienteId } = req.params;
@@ -111,10 +115,91 @@ export class SireController {
     try {
       const { clienteId } = req.params;
       const { periodo } = req.query;
-      const comp = await SireService.agregarComprobanteManual(clienteId, periodo || '2026-08', req.body);
-      res.json({ success: true, message: 'Comprobante manual agregado a la propuesta.', comprobante: comp });
+      const periodoFinal = periodo || req.body?.periodo || '2026-08';
+      const resultado = await SireService.agregarComprobanteManual(clienteId, periodoFinal, req.body);
+      res.json({
+        success: true,
+        message: resultado.sunat?.numTicket
+          ? `Comprobante registrado y enviado a SUNAT SIRE. Ticket: ${resultado.sunat.numTicket}`
+          : 'Comprobante agregado al registro SIRE de ContaTask.',
+        comprobante: resultado.comprobante,
+        sunat: resultado.sunat
+      });
     } catch (err) {
-      res.status(500).json({ success: false, error: err.message });
+      const httpStatus = err.status === 401 ? 502 : (err.status >= 400 && err.status < 600 ? err.status : 500);
+      res.status(httpStatus).json({
+        success: false,
+        error: err.message,
+        statusHttpSunat: err.status || null,
+        urlSunat: err.url || null,
+        rawSunat: err.data || null
+      });
+    }
+  }
+
+  static async importarMasivoTxt(req, res) {
+    try {
+      const { clienteId } = req.params;
+      const {
+        periodo = '2026-08',
+        tipo = 'RCE',
+        txtContent,
+        registrarEnSunat = true,
+        fase = 'propuesta',
+        ambiente = 'prod'
+      } = req.body;
+      const resultado = await SireService.importarComprobantesMasivoTxt(clienteId, periodo, tipo, {
+        txtContent,
+        registrarEnSunat,
+        fase,
+        ambiente
+      });
+      res.json({
+        success: true,
+        message: resultado.sunat?.numTicket
+          ? `${resultado.totalImportados} comprobante(s) importados y enviados a SUNAT SIRE. Ticket: ${resultado.sunat.numTicket}`
+          : `${resultado.totalImportados} comprobante(s) importados al registro de ContaTask.`,
+        ...resultado
+      });
+    } catch (err) {
+      const httpStatus = err.status === 401 ? 502 : (err.status >= 400 && err.status < 600 ? err.status : 500);
+      res.status(httpStatus).json({
+        success: false,
+        error: err.message,
+        statusHttpSunat: err.status || null,
+        urlSunat: err.url || null,
+        rawSunat: err.data || null
+      });
+    }
+  }
+
+  static async eliminarComprobante(req, res) {
+    try {
+      const { comprobanteId } = req.params;
+      const eliminarEnSunat = String(req.query.eliminarEnSunat ?? req.body?.eliminarEnSunat ?? 'false') === 'true';
+      const fase = req.query.fase || req.body?.fase || 'propuesta';
+      const ambiente = req.query.ambiente || req.body?.ambiente || 'prod';
+      const resultado = await SireService.eliminarComprobante(comprobanteId, {
+        eliminarEnSunat,
+        fase,
+        ambiente
+      });
+      res.json({
+        success: true,
+        message: resultado.sunat
+          ? 'Comprobante eliminado de ContaTask y de SUNAT SIRE.'
+          : 'Comprobante eliminado del registro.',
+        ...resultado
+      });
+    } catch (err) {
+      const httpStatus = err.status === 401 ? 502 : (err.status >= 400 && err.status < 600 ? err.status : 500);
+      res.status(httpStatus).json({
+        success: false,
+        error: err.message,
+        statusHttpSunat: err.status || null,
+        urlSunat: err.url || null,
+        rawSunat: err.data || null
+      });
     }
   }
 

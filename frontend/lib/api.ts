@@ -1001,12 +1001,47 @@ export const api = {
       method: "PATCH"
     }),
 
-  agregarSireComprobanteManual: (clienteId: number | string, periodo: string, data: any): Promise<{ success: boolean; comprobante: SireComprobante }> =>
+  agregarSireComprobanteManual: (
+    clienteId: number | string,
+    periodo: string,
+    data: any
+  ): Promise<{ success: boolean; message?: string; comprobante: SireComprobante; sunat?: any }> =>
     request(`/sire/${clienteId}/comprobantes/manual?periodo=${periodo}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data)
     }),
+
+  importarSireTxt: (
+    clienteId: number | string,
+    payload: {
+      periodo: string;
+      tipo: "RCE" | "RVIE";
+      txtContent: string;
+      registrarEnSunat?: boolean;
+      fase?: "propuesta" | "preliminar";
+      ambiente?: "prod" | "beta";
+    }
+  ): Promise<{ success: boolean; message: string; totalImportados: number; sunat?: any }> =>
+    request(`/sire/${clienteId}/comprobantes/importar-txt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }),
+
+  eliminarSireComprobante: (
+    comprobanteId: number,
+    opciones?: { eliminarEnSunat?: boolean; fase?: "propuesta" | "preliminar"; ambiente?: "prod" | "beta" }
+  ): Promise<{ success: boolean; message: string; deletedId: number; sunat?: any }> => {
+    const params = new URLSearchParams();
+    if (opciones?.eliminarEnSunat) params.set("eliminarEnSunat", "true");
+    if (opciones?.fase) params.set("fase", opciones.fase);
+    if (opciones?.ambiente) params.set("ambiente", opciones.ambiente);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return request(`/sire/comprobantes/${comprobanteId}${qs}`, {
+      method: "DELETE"
+    });
+  },
 
   consolidarSirePropuesta: (clienteId: number | string, periodo: string, tipo: "RCE" | "RVIE" = "RCE"): Promise<{ success: boolean; propuesta: SirePropuesta }> =>
     request(`/sire/${clienteId}/consolidar`, {
@@ -1669,6 +1704,10 @@ export interface SireComprobante {
   transaccion_id?: number | null;
   motivo_exclusion?: string | null;
   es_manual: boolean;
+  cod_car?: string | null;
+  tipo_doc_identidad?: string | null;
+  datos_adicionales?: Record<string, any> | null;
+  ticket_envio_sunat?: string | null;
   created_at?: string;
 }
 

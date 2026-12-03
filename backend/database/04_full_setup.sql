@@ -323,8 +323,17 @@ CREATE TABLE IF NOT EXISTS sire_comprobantes (
     transaccion_id INTEGER REFERENCES transacciones(id) ON DELETE SET NULL,
     motivo_exclusion TEXT,
     es_manual BOOLEAN DEFAULT FALSE,
+    cod_car VARCHAR(40),
+    tipo_doc_identidad VARCHAR(5) DEFAULT '6',
+    datos_adicionales JSONB,
+    ticket_envio_sunat VARCHAR(50),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE sire_comprobantes ADD COLUMN IF NOT EXISTS cod_car VARCHAR(40);
+ALTER TABLE sire_comprobantes ADD COLUMN IF NOT EXISTS tipo_doc_identidad VARCHAR(5) DEFAULT '6';
+ALTER TABLE sire_comprobantes ADD COLUMN IF NOT EXISTS datos_adicionales JSONB;
+ALTER TABLE sire_comprobantes ADD COLUMN IF NOT EXISTS ticket_envio_sunat VARCHAR(50);
 
 CREATE INDEX IF NOT EXISTS idx_sire_comp_propuesta_id ON sire_comprobantes(sire_propuesta_id);
 CREATE INDEX IF NOT EXISTS idx_sire_comp_cliente_id ON sire_comprobantes(cliente_id);

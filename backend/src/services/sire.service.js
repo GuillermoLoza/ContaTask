@@ -106,6 +106,10 @@ export class SireService {
    * Calcula las métricas de conciliación y totales tributarios de los comprobantes de una propuesta SIRE
    */
   static calcularMetricas(comprobantes = []) {
+    const safeNum = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
     const total = comprobantes.length;
     const coincidentes = comprobantes.filter(c => c.estado_cruce === 'COINCIDE').length;
     const soloSunat = comprobantes.filter(c => c.estado_cruce === 'SOLO_EN_SUNAT').length;
@@ -114,8 +118,8 @@ export class SireService {
     const excluidos = comprobantes.filter(c => c.estado_cruce === 'EXCLUIDO').length;
     const aceptados = comprobantes.filter(c => c.estado_cruce !== 'EXCLUIDO');
 
-    const baseAceptada = Math.round(aceptados.reduce((acc, c) => acc + Number(c.base_imponible || 0), 0) * 100) / 100;
-    const igvAceptado = Math.round(aceptados.reduce((acc, c) => acc + Number(c.igv || 0), 0) * 100) / 100;
+    const baseAceptada = Math.round(aceptados.reduce((acc, c) => acc + safeNum(c.base_imponible), 0) * 100) / 100;
+    const igvAceptado = Math.round(aceptados.reduce((acc, c) => acc + safeNum(c.igv), 0) * 100) / 100;
     const porcentajeCoincidencia = total > 0 ? Math.round((coincidentes / total) * 100) : 0;
 
     return {
@@ -203,6 +207,9 @@ export class SireService {
         motivo_exclusion: motivo,
         transaccion_id: transaccionId,
         es_manual: false,
+        cod_car: c.cod_car || null,
+        tipo_doc_identidad: c.tipo_doc_identidad || '6',
+        datos_adicionales: c.datos_adicionales || null,
         created_at: new Date()
       });
     }
@@ -615,48 +622,333 @@ export class SireService {
     return comp;
   }
 
+  static normalizarRegistroComprobante(clienteId, periodo, data = {}) {
+    const numSafe = (v, fallback = 0) => {
+      if (v === undefined || v === null || v === '') return fallback;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.round(n * 100) / 100 : fallback;
+    };
+
+    const tipoRegistro = String(data.tipo_registro || data.tipoRegistro || 'RCE').toUpperCase();
+    const tipoComprobante = String(data.tipo_comprobante || data.tipoComprobante || data.codTipoCDP || '01').padStart(2, '0');
+    const serie = String(data.serie || data.numSerieCDP || '').trim().toUpperCase();
+    const numero = String(data.numero || data.numCDP || '').trim();
+    const emisorRuc = String(data.emisor_ruc ?? data.emisorRuc ?? data.numDocIdentidad ?? '').trim();
+    const emisorRazonSocial = String(data.emisor_razon_social ?? data.emisorRazonSocial ?? data.razonSocial ?? '').trim();
+    const tipoDocIdentidad = String(data.tipo_doc_identidad || data.tipoDocIdentidad || '6').trim();
+    const codCar = data.cod_car || data.codCar || null;
+
+    if (!serie || !numero) {
+      const err = new Error('Debe ingresar la serie y el número del comprobante.');
+      err.status = 400;
+      throw err;
+    }
+
+    const baseImp = numSafe(data.base_imponible ?? data.baseImponible, null);
+    const igvInput = numSafe(data.igv, null);
+    const totalInput = numSafe(data.monto_total ?? data.montoTotal, null);
+
+    const extra = (data.datos_adicionales && typeof data.datos_adicionales === 'object')
+      ? { ...data.datos_adicionales }
+      : {
+        anio_emision: data.anio_emision || data.anioEmision || '',
+        nro_final_rango: data.nro_final_rango || data.nroFinalRango || '',
+        base_imponible_grav_no_grav: numSafe(data.base_imponible_grav_no_grav ?? data.baseGravNoGrav, 0),
+        igv_grav_no_grav: numSafe(data.igv_grav_no_grav ?? data.igvGravNoGrav, 0),
+        base_imponible_no_grav: numSafe(data.base_imponible_no_grav ?? data.baseNoGrav, 0),
+        igv_no_grav: numSafe(data.igv_no_grav ?? data.igvNoGrav, 0),
+        valor_adq_no_grav: numSafe(data.valor_adq_no_grav ?? data.valorAdqNoGrav, 0),
+        isc: numSafe(data.isc, 0),
+        icbper: numSafe(data.icbper, 0),
+        otros_tributos: numSafe(data.otros_tributos ?? data.otrosTributos, 0),
+        fecha_emision_mod: data.fecha_emision_mod || data.fechaEmisionMod || '',
+        tipo_cp_mod: data.tipo_cp_mod || data.tipoCpMod || '',
+        serie_cp_mod: data.serie_cp_mod || data.serieCpMod || '',
+        cod_dam_dsi: data.cod_dam_dsi || data.codDamDsi || '',
+        nro_cp_mod: data.nro_cp_mod || data.nroCpMod || '',
+        clasif_bss_sss: data.clasif_bss_sss || data.clasifBssSss || '',
+        id_proyecto: data.id_proyecto || data.idProyecto || '',
+        porc_participacion: data.porc_participacion || data.porcParticipacion || '',
+        imb: data.imb || '',
+        car_orig_ind: data.car_orig_ind || data.carOrigInd || '',
+        detraccion: data.detraccion || '',
+        tipo_nota: data.tipo_nota || data.tipoNota || '',
+        est_comp: data.est_comp || data.estComp || '',
+        incal: data.incal || '',
+        campos_libres: Array.isArray(data.campos_libres) ? data.campos_libres : undefined
+      };
+
+    const sumOtros =
+      numSafe(extra.base_imponible_grav_no_grav, 0) +
+      numSafe(extra.igv_grav_no_grav, 0) +
+      numSafe(extra.base_imponible_no_grav, 0) +
+      numSafe(extra.igv_no_grav, 0) +
+      numSafe(extra.valor_adq_no_grav, 0) +
+      numSafe(extra.isc, 0) +
+      numSafe(extra.icbper, 0) +
+      numSafe(extra.otros_tributos, 0);
+
+    let finalBase = baseImp;
+    let finalIgv = igvInput;
+    let finalTotal = totalInput;
+
+    if (finalBase === null && finalTotal !== null) {
+      const restoGravado = Math.max(0, finalTotal - sumOtros);
+      finalIgv = finalIgv ?? Math.round((restoGravado - restoGravado / 1.18) * 100) / 100;
+      finalBase = Math.round((restoGravado - finalIgv) * 100) / 100;
+    } else {
+      finalBase = finalBase ?? 0;
+      finalIgv = finalIgv ?? Math.round(finalBase * 0.18 * 100) / 100;
+    }
+
+    if (finalTotal === null) {
+      finalTotal = Math.round((finalBase + finalIgv + sumOtros) * 100) / 100;
+    }
+
+    const moneda = String(data.moneda || 'PEN').toUpperCase();
+    const tipoCambioRaw = Number(data.tipo_cambio ?? data.tipoCambio ?? 1);
+    const tipoCambio = Number.isFinite(tipoCambioRaw) && tipoCambioRaw > 0 ? tipoCambioRaw : 1.0;
+
+    const rawFecEmi = data.fecha_emision ?? data.fechaEmision;
+    const rawFecVcto = data.fecha_vcto ?? data.fechaVcto;
+
+    return {
+      cliente_id: clienteId,
+      periodo,
+      tipo_registro: tipoRegistro,
+      tipo_comprobante: tipoComprobante,
+      serie,
+      numero,
+      emisor_ruc: emisorRuc || null,
+      emisor_razon_social: emisorRazonSocial || null,
+      tipo_doc_identidad: tipoDocIdentidad || '6',
+      cod_car: codCar,
+      fecha_emision: formatearFechaIso(rawFecEmi, fechaEnPeriodo(periodo, 1)),
+      fecha_vcto: rawFecVcto ? formatearFechaIso(rawFecVcto, null) : null,
+      moneda,
+      tipo_cambio: tipoCambio,
+      base_imponible: finalBase,
+      igv: finalIgv,
+      monto_total: finalTotal,
+      datos_adicionales: extra
+    };
+  }
+
   /**
-   * RF-T02: Agrega manualmente un comprobante que no está en la propuesta SIRE
-   * (ej. Recibos de servicios públicos de Luz, Agua, Telefonía o recibos de arrendamiento)
+   * Obtiene o crea la propuesta maestra del cliente/periodo/tipo para vincular comprobantes
    */
-  static async agregarComprobanteManual(clienteId, periodo, data) {
-    const propuesta = await db('sire_propuestas')
-      .where({ cliente_id: clienteId, periodo, tipo_registro: data.tipoRegistro || 'RCE' })
+  static async obtenerOCrearPropuesta(cliente, periodo, tipoRegistro = 'RCE') {
+    let propuesta = await db('sire_propuestas')
+      .where({ cliente_id: cliente.id, periodo, tipo_registro: tipoRegistro })
       .first();
 
-    const montoTotal = Number(data.montoTotal);
-    const igv = data.igv !== undefined ? Number(data.igv) : Math.round((montoTotal - montoTotal / 1.18) * 100) / 100;
-    const baseImp = Number(data.baseImponible) || (montoTotal - igv);
+    if (!propuesta) {
+      const [idRes] = await db('sire_propuestas').insert({
+        cliente_id: cliente.id,
+        cliente_ruc: cliente.ruc,
+        periodo,
+        tipo_registro: tipoRegistro,
+        estado: 'PROPUESTA_SUNAT',
+        origen_datos: 'CONTATASK_MANUAL',
+        created_at: new Date(),
+        updated_at: new Date()
+      }).returning('id');
+      const propuestaId = typeof idRes === 'object' ? idRes.id : idRes;
+      propuesta = await db('sire_propuestas').where({ id: propuestaId }).first();
+    }
+    return propuesta;
+  }
+
+  /**
+   * RF-T02: Agrega un comprobante SIRE (todos los tipos permitidos 00..88) y opcionalmente lo registra directo vía API SUNAT TUS (5.9 / 5.7)
+   */
+  static async agregarComprobanteManual(clienteId, periodo, data = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    const rowData = this.normalizarRegistroComprobante(clienteId, periodo, data);
+    const propuesta = await this.obtenerOCrearPropuesta(cliente, periodo, rowData.tipo_registro);
+
+    const enviarASunat = Boolean(data.registrarEnSunat ?? data.registrar_en_sunat ?? false);
+    const ambiente = data.ambiente || 'prod';
+    const fase = data.fase || (propuesta?.estado === 'PRELIMINAR' || propuesta?.estado === 'FINAL_ACEPTADA' ? 'preliminar' : 'propuesta');
+
+    let sunatResult = null;
+    if (enviarASunat) {
+      const txtContent = SunatSireApiClient.construirContenidoTxtSunat(
+        [rowData],
+        cliente,
+        periodo,
+        rowData.tipo_registro
+      );
+      console.log('txtContent', txtContent)
+      sunatResult = await this.ejecutarConTokenSunat(cliente, (token) =>
+        SunatSireApiClient.importarComprobantesTus({
+          token,
+          ruc: cliente.ruc,
+          periodo,
+          tipoRegistro: rowData.tipo_registro,
+          fase,
+          txtContent,
+          ambiente
+        })
+      );
+      console.log('sunatResult', sunatResult)
+    }
 
     const [nuevoIdRes] = await db('sire_comprobantes').insert({
-      sire_propuesta_id: propuesta?.id || null,
-      cliente_id: clienteId,
-      periodo: periodo,
-      tipo_registro: data.tipoRegistro || 'RCE',
-      tipo_comprobante: data.tipoComprobante || '14', // 14=Recibo de Servicios Públicos
-      serie: data.serie || 'S001',
-      numero: data.numero,
-      emisor_ruc: data.emisorRuc,
-      emisor_razon_social: data.emisorRazonSocial,
-      fecha_emision: formatearFechaIso(data.fechaEmision, fechaEnPeriodo(periodo, 1)),
-      fecha_vcto: formatearFechaIso(data.fechaVcto, fechaEnPeriodo(periodo, 28)),
-      moneda: data.moneda || 'PEN',
-      tipo_cambio: 1.000,
-      base_imponible: baseImp,
-      igv: igv,
-      monto_total: montoTotal,
+      ...rowData,
+      sire_propuesta_id: propuesta.id,
       estado_cruce: 'SOLO_EN_SISTEMA',
       es_manual: true,
+      ticket_envio_sunat: sunatResult?.numTicket || null,
       created_at: new Date()
     }).returning('id');
 
     const nuevoId = typeof nuevoIdRes === 'object' ? nuevoIdRes.id : nuevoIdRes;
 
-    if (propuesta?.id) {
-      await this.recalcularTotalesPropuesta(propuesta.id);
+    await this.recalcularTotalesPropuesta(propuesta.id);
+    await this.calcularLiquidacionMensual(clienteId, periodo);
+
+    const comprobante = await db('sire_comprobantes').where({ id: nuevoId }).first();
+    return { comprobante, sunat: sunatResult };
+  }
+
+  /**
+   * Importa masivamente comprobantes desde un archivo .txt (pipe '|') a ContaTask y vía API SUNAT TUS (5.9 / 5.7)
+   */
+  static async importarComprobantesMasivoTxt(clienteId, periodo, tipoRegistro = 'RCE', opciones = {}) {
+    const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) {
+      const err = new Error('Cliente no encontrado');
+      err.status = 404;
+      throw err;
     }
 
-    return db('sire_comprobantes').where({ id: nuevoId }).first();
+    const txtContent = String(opciones.txtContent || '').replace(/^\uFEFF/, '');
+    if (!txtContent.trim()) {
+      const err = new Error('El archivo TXT no contiene líneas válidas para importar.');
+      err.status = 400;
+      throw err;
+    }
+
+    const parseados = SunatSireApiClient.parsearArchivoPropuestaSire(txtContent, {
+      tipoRegistro,
+      clienteRuc: cliente.ruc,
+      defaultPeriodo: periodo
+    });
+
+    if (parseados.length === 0) {
+      const err = new Error('No se reconocieron comprobantes válidos en el archivo TXT. Verifique el separador pipe "|" y columnas oficiales SUNAT.');
+      err.status = 400;
+      throw err;
+    }
+
+    const propuesta = await this.obtenerOCrearPropuesta(cliente, periodo, tipoRegistro);
+    const enviarASunat = Boolean(opciones.registrarEnSunat ?? opciones.enviarASunat ?? true);
+    const ambiente = opciones.ambiente || 'prod';
+    const fase = opciones.fase || (propuesta?.estado === 'PRELIMINAR' || propuesta?.estado === 'FINAL_ACEPTADA' ? 'preliminar' : 'propuesta');
+
+    const filasInsertar = parseados.map((p) => {
+      const norm = this.normalizarRegistroComprobante(clienteId, periodo, {
+        ...p,
+        tipo_registro: tipoRegistro
+      });
+      return {
+        ...norm,
+        sire_propuesta_id: propuesta.id,
+        estado_cruce: 'SOLO_EN_SISTEMA',
+        es_manual: true,
+        created_at: new Date()
+      };
+    });
+
+    let sunatResult = null;
+    if (enviarASunat) {
+      // Construir TXT limpio normalizado en caso el TXT subido tuviera cabecera
+      const txtParaSunat = SunatSireApiClient.construirContenidoTxtSunat(
+        filasInsertar,
+        cliente,
+        periodo,
+        tipoRegistro
+      );
+      sunatResult = await this.ejecutarConTokenSunat(cliente, (token) =>
+        SunatSireApiClient.importarComprobantesTus({
+          token,
+          ruc: cliente.ruc,
+          periodo,
+          tipoRegistro,
+          fase,
+          txtContent: txtParaSunat,
+          ambiente
+        })
+      );
+      for (const f of filasInsertar) {
+        f.ticket_envio_sunat = sunatResult?.numTicket || null;
+      }
+    }
+
+    await db('sire_comprobantes').insert(filasInsertar);
+    await this.recalcularTotalesPropuesta(propuesta.id);
+    await this.calcularLiquidacionMensual(clienteId, periodo);
+
+    return {
+      totalImportados: filasInsertar.length,
+      sunat: sunatResult,
+      propuestaId: propuesta.id
+    };
+  }
+
+  /**
+   * Elimina un comprobante de ContaTask y opcionalmente directo en la API de SUNAT (5.15 DELETE Propuesta / 5.16 POST Preliminar)
+   */
+  static async eliminarComprobante(comprobanteId, { eliminarEnSunat = false, fase = 'propuesta', ambiente = 'prod' } = {}) {
+    const comp = await db('sire_comprobantes').where({ id: comprobanteId }).first();
+    if (!comp) {
+      const err = new Error('Comprobante no encontrado');
+      err.status = 404;
+      throw err;
+    }
+
+    const cliente = await db('clientes').where({ id: comp.cliente_id }).first();
+    const propuesta = comp.sire_propuesta_id
+      ? await db('sire_propuestas').where({ id: comp.sire_propuesta_id }).first()
+      : null;
+
+    let sunatResult = null;
+    if (eliminarEnSunat) {
+      if (!comp.cod_car) {
+        const err = new Error(
+          'Este comprobante no posee Código CAR SUNAT de 27 dígitos (necesario para eliminar en la API de SUNAT 5.15/5.16). Puede eliminarlo solo del registro local o reemplazar la propuesta completa en el Paso 2.'
+        );
+        err.status = 400;
+        throw err;
+      }
+      const faseObjetivo = fase || (propuesta?.estado === 'PRELIMINAR' || propuesta?.estado === 'FINAL_ACEPTADA' ? 'preliminar' : 'propuesta');
+      sunatResult = await this.ejecutarConTokenSunat(cliente, (token) =>
+        SunatSireApiClient.eliminarComprobanteSunat({
+          token,
+          periodo: comp.periodo,
+          comprobantes: [comp],
+          fase: faseObjetivo,
+          tipoRegistro: comp.tipo_registro,
+          ambiente
+        })
+      );
+    }
+
+    await db('sire_comprobantes').where({ id: comprobanteId }).del();
+
+    if (comp.sire_propuesta_id) {
+      await this.recalcularTotalesPropuesta(comp.sire_propuesta_id);
+    }
+    await this.calcularLiquidacionMensual(comp.cliente_id, comp.periodo);
+
+    return { deletedId: Number(comprobanteId), sunat: sunatResult };
   }
 
   /**
@@ -1078,51 +1370,20 @@ export class SireService {
    */
   static async generarArchivoPlanoSire(clienteId, periodo, tipoRegistro = 'RCE') {
     const cliente = await db('clientes').where({ id: clienteId }).first();
+    if (!cliente) throw new Error('Cliente no encontrado');
     const comprobantes = await db('sire_comprobantes')
       .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })
       .andWhere('estado_cruce', '!=', 'EXCLUIDO')
       .orderBy('fecha_emision', 'asc');
 
-    // Nombre de archivo normado SUNAT:
-    // LE + RUC (11) + AAAA + MM + 00 + COD_LIBRO + 02 + 1 + 1 + 1 + 1 + .txt
     const codLibro = tipoRegistro === 'RCE' ? '080400' : '140400';
-    const cleanPeriod = periodo.replace('-', '');
-    const filename = `LE${cliente.ruc}${cleanPeriod}00${codLibro}021111.txt`;
-
-    // Líneas con formato pipe delimitado (|)
-    const lineas = comprobantes.map((c) => {
-      const fEmision = c.fecha_emision.toISOString ? c.fecha_emision.toISOString().split('T')[0] : String(c.fecha_emision);
-      const fVcto = c.fecha_vcto ? (c.fecha_vcto.toISOString ? c.fecha_vcto.toISOString().split('T')[0] : String(c.fecha_vcto)) : '';
-      const [ano, mes, dia] = fEmision.split('-');
-      const fechaFormateada = `${dia}/${mes}/${ano}`;
-
-      return [
-        cliente.ruc,
-        cliente.razon_social,
-        cleanPeriod,
-        c.tipo_comprobante,
-        c.serie,
-        c.numero,
-        fechaFormateada,
-        fVcto,
-        '6', // Tipo Doc Identidad Proveedor: 6=RUC
-        c.emisor_ruc,
-        c.emisor_razon_social,
-        Number(c.base_imponible).toFixed(2),
-        Number(c.igv).toFixed(2),
-        '0.00',
-        '0.00',
-        Number(c.monto_total).toFixed(2),
-        c.moneda,
-        Number(c.tipo_cambio || 1).toFixed(3),
-        '1', // Estado de comprobante activo
-        ''
-      ].join('|');
-    });
+    const cleanPeriod = String(periodo).replace(/\D/g, '');
+    const filename = `LE${cliente.ruc}${cleanPeriod}00${codLibro}021112.txt`;
+    const content = SunatSireApiClient.construirContenidoTxtSunat(comprobantes, cliente, periodo, tipoRegistro);
 
     return {
       filename,
-      content: lineas.join('\r\n'),
+      content,
       totalRegistros: comprobantes.length
     };
   }
@@ -1131,14 +1392,15 @@ export class SireService {
    * Recalcula totales de una propuesta maestra
    */
   static async recalcularTotalesPropuesta(propuestaId) {
+    const safeNum = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
     const comps = await db('sire_comprobantes')
       .where({ sire_propuesta_id: propuestaId })
       .andWhere('estado_cruce', '!=', 'EXCLUIDO');
 
     const totalComps = comps.length;
-    const base = comps.reduce((acc, c) => acc + Number(c.base_imponible), 0);
-    const igv = comps.reduce((acc, c) => acc + Number(c.igv), 0);
-    const total = comps.reduce((acc, c) => acc + Number(c.monto_total), 0);
+    const base = comps.reduce((acc, c) => acc + safeNum(c.base_imponible), 0);
+    const igv = comps.reduce((acc, c) => acc + safeNum(c.igv), 0);
+    const total = comps.reduce((acc, c) => acc + safeNum(c.monto_total), 0);
 
     await db('sire_propuestas')
       .where({ id: propuestaId })
@@ -1242,15 +1504,26 @@ export class SireService {
     const cliente = await db('clientes').where({ id: clienteId }).first();
     if (!cliente) throw new Error('Cliente no encontrado');
 
-    const token = await this.obtenerTokenCliente(cliente, ambiente);
-    const resultado = await SunatSireApiClient.reemplazarPropuesta({
-      token,
-      periodo,
-      tipoRegistro,
-      archivoNombre,
-      contenidoBase64,
-      ambiente
-    });
+    let txtContent = '';
+    let nombreFinal = archivoNombre;
+    if (!contenidoBase64) {
+      const plano = await this.generarArchivoPlanoSire(clienteId, periodo, tipoRegistro);
+      txtContent = plano.content;
+      nombreFinal = nombreFinal || plano.filename.replace(/\.txt$/i, '.zip');
+    }
+
+    const resultado = await this.ejecutarConTokenSunat(cliente, (token) =>
+      SunatSireApiClient.reemplazarPropuesta({
+        token,
+        ruc: cliente.ruc,
+        periodo,
+        tipoRegistro,
+        archivoNombre: nombreFinal,
+        txtContent,
+        contenidoBase64,
+        ambiente
+      })
+    );
 
     await db('sire_propuestas')
       .where({ cliente_id: clienteId, periodo, tipo_registro: tipoRegistro })

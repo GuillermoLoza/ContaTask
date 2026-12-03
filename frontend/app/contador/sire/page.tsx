@@ -49,6 +49,12 @@ import { Label } from "@/components/ui/label";
 import { useContador } from "@/context/ContadorContext";
 import { PasosFinalesTributacion } from "@/components/sire/PasosFinalesTributacion";
 import {
+  ModalAgregarComprobanteSire,
+  ModalImportarTxtMasivoSire,
+  ModalEliminarComprobanteSire,
+  etiquetaTipoComprobante
+} from "@/components/sire/ModalesComprobantesSire";
+import {
   api,
   SirePropuesta,
   SireComprobante,
@@ -126,20 +132,14 @@ export default function ContadorSirePage() {
   const [comprobanteToExcluir, setComprobanteToExcluir] = useState<SireComprobante | null>(null);
   const [motivoExclusion, setMotivoExclusion] = useState("Gasto personal / no deducible (Art. 44 LIR)");
 
-  // Modal Agregar Manual SIRE (Luz/Agua/Servicios)
+  // Modales Agregar Comprobante SIRE, Importar TXT Masivo y Eliminar
   const [modalManualOpen, setModalManualOpen] = useState(false);
-  const [manualData, setManualData] = useState({
-    tipo_comprobante: "14", // 14: Recibo Servicio Público
-    serie: "S001",
-    numero: "",
-    fecha_emision: new Date().toISOString().slice(0, 10),
-    emisor_ruc: "20100119854",
-    emisor_razon_social: "SEDAPAL S.A.",
-    base_imponible: 150,
-    igv: 27,
-    monto_total: 177,
-    moneda: "PEN"
-  });
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [modalImportTxtOpen, setModalImportTxtOpen] = useState(false);
+  const [importTxtSubmitting, setImportTxtSubmitting] = useState(false);
+  const [modalEliminarOpen, setModalEliminarOpen] = useState(false);
+  const [comprobanteToEliminar, setComprobanteToEliminar] = useState<SireComprobante | null>(null);
+  const [eliminandoComp, setEliminandoComp] = useState(false);
 
   // Estados Liquidación Mensual
   const [declaracion, setDeclaracion] = useState<DeclaracionMensual | null>(null);
@@ -452,19 +452,76 @@ export default function ContadorSirePage() {
     }
   };
 
-  const handleAgregarManualSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleAgregarManualSubmit = async (payload: Record<string, any>) => {
     if (!clienteSeleccionado) return;
+    setManualSubmitting(true);
     try {
-      await api.agregarSireComprobanteManual(clienteSeleccionado.id, selectedPeriodo, {
+      const res = await api.agregarSireComprobanteManual(clienteSeleccionado.id, selectedPeriodo, {
+        ...payload,
         tipo_registro: sireTipo,
-        ...manualData
+        ambiente: sireAmbiente
       });
       setModalManualOpen(false);
-      showNotification("Comprobante manual (servicio público) registrado con éxito.");
-      cargarSire();
+      if (res.sunat?.numTicket) {
+        setApiTicketConsulta(res.sunat.numTicket);
+        setApiDirectaResult(res.sunat);
+      }
+      showNotification(res.message || "Comprobante agregado con éxito.");
+      await Promise.all([cargarSire(), cargarLiquidacion()]);
     } catch (err: any) {
-      showNotification(err.message || "Error al registrar comprobante manual", true);
+      showNotification(err.message || "Error al registrar comprobante en SIRE", true);
+    } finally {
+      setManualSubmitting(false);
+    }
+  };
+
+  const handleImportarTxtSubmit = async (payload: {
+    txtContent: string;
+    registrarEnSunat: boolean;
+    fase: "propuesta" | "preliminar";
+  }) => {
+    if (!clienteSeleccionado) return;
+    setImportTxtSubmitting(true);
+    try {
+      const res = await api.importarSireTxt(clienteSeleccionado.id, {
+        periodo: selectedPeriodo,
+        tipo: sireTipo,
+        txtContent: payload.txtContent,
+        registrarEnSunat: payload.registrarEnSunat,
+        fase: payload.fase,
+        ambiente: sireAmbiente
+      });
+      setModalImportTxtOpen(false);
+      if (res.sunat?.numTicket) {
+        setApiTicketConsulta(res.sunat.numTicket);
+        setApiDirectaResult(res.sunat);
+      }
+      showNotification(res.message);
+      await Promise.all([cargarSire(), cargarLiquidacion()]);
+    } catch (err: any) {
+      showNotification(err.message || "Error al importar comprobantes TXT", true);
+    } finally {
+      setImportTxtSubmitting(false);
+    }
+  };
+
+  const handleEliminarConfirm = async (eliminarEnSunat: boolean, fase: "propuesta" | "preliminar") => {
+    if (!comprobanteToEliminar) return;
+    setEliminandoComp(true);
+    try {
+      const res = await api.eliminarSireComprobante(comprobanteToEliminar.id, {
+        eliminarEnSunat,
+        fase,
+        ambiente: sireAmbiente
+      });
+      setModalEliminarOpen(false);
+      setComprobanteToEliminar(null);
+      showNotification(res.message);
+      await Promise.all([cargarSire(), cargarLiquidacion()]);
+    } catch (err: any) {
+      showNotification(err.message || "Error al eliminar comprobante", true);
+    } finally {
+      setEliminandoComp(false);
     }
   };
 
@@ -876,10 +933,9 @@ export default function ContadorSirePage() {
             {/* BARRA DE HERRAMIENTAS SIRE */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 mr-1">Libro:</span>
                 <button
                   onClick={() => setSireTipo("RCE")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RCE"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${sireTipo === "RCE"
                     ? "bg-blue-600 text-white shadow-sm"
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
                     }`}
@@ -888,7 +944,7 @@ export default function ContadorSirePage() {
                 </button>
                 <button
                   onClick={() => setSireTipo("RVIE")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${sireTipo === "RVIE"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${sireTipo === "RVIE"
                     ? "bg-blue-600 text-white shadow-sm"
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
                     }`}
@@ -916,7 +972,17 @@ export default function ContadorSirePage() {
                   className="gap-2"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Adjuntar Recibo Manual (Luz/Agua)
+                  Agregar Comprobante
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setModalImportTxtOpen(true)}
+                  className="gap-2 border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  Importar TXT
                 </Button>
 
                 {clienteSeleccionado && sirePropuesta && (
@@ -1101,13 +1167,7 @@ export default function ContadorSirePage() {
                           >
                             <td className="px-4 py-3 font-medium">
                               <span className="font-mono text-slate-900 dark:text-slate-100">
-                                {comp.tipo_comprobante === "01"
-                                  ? "01 Factura"
-                                  : comp.tipo_comprobante === "03"
-                                    ? "03 Boleta"
-                                    : comp.tipo_comprobante === "14"
-                                      ? "14 Serv. Público"
-                                      : `${comp.tipo_comprobante}`}
+                                {etiquetaTipoComprobante(comp.tipo_comprobante)}
                               </span>
                               <div className="font-mono text-slate-500 text-[10px]">
                                 {comp.serie}-{comp.numero}
@@ -1116,18 +1176,18 @@ export default function ContadorSirePage() {
                             <td className="px-4 py-3 whitespace-nowrap font-mono">{formatFechaTabla(comp.fecha_emision)}</td>
                             <td className="px-4 py-3">
                               <div className="font-semibold text-slate-800 dark:text-slate-200 line-clamp-1">
-                                {comp.emisor_razon_social}
+                                {comp.emisor_razon_social || "-"}
                               </div>
-                              <div className="font-mono text-slate-500 text-[10px]">{comp.emisor_ruc}</div>
+                              <div className="font-mono text-slate-500 text-[10px]">{comp.emisor_ruc || "-"}</div>
                             </td>
                             <td className="px-4 py-3 text-right font-mono font-medium">
-                              S/ {Number(comp.base_imponible).toFixed(2)}
+                              S/ {(Number.isFinite(Number(comp.base_imponible)) ? Number(comp.base_imponible) : 0).toFixed(2)}
                             </td>
                             <td className="px-4 py-3 text-right font-mono font-medium text-blue-600 dark:text-blue-400">
-                              S/ {Number(comp.igv).toFixed(2)}
+                              S/ {(Number.isFinite(Number(comp.igv)) ? Number(comp.igv) : 0).toFixed(2)}
                             </td>
                             <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
-                              S/ {Number(comp.monto_total).toFixed(2)}
+                              S/ {(Number.isFinite(Number(comp.monto_total)) ? Number(comp.monto_total) : 0).toFixed(2)}
                             </td>
                             <td className="px-4 py-3 text-center">
                               {comp.estado_cruce === "COINCIDE" ? (
@@ -1162,28 +1222,42 @@ export default function ContadorSirePage() {
                               )}
                             </td>
                             <td className="px-4 py-3 text-center">
-                              {comp.estado_cruce === "EXCLUIDO" ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                {comp.estado_cruce === "EXCLUIDO" ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleIncluir(comp)}
+                                    className="h-7 text-[11px] text-emerald-600"
+                                  >
+                                    Reincorporar
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setComprobanteToExcluir(comp);
+                                      setModalExcluirOpen(true);
+                                    }}
+                                    className="h-7 text-[11px] text-amber-600"
+                                  >
+                                    Excluir
+                                  </Button>
+                                )}
                                 <Button
                                   variant="outline"
-                                  size="sm"
-                                  onClick={() => handleIncluir(comp)}
-                                  className="h-7 text-[11px] text-emerald-600"
-                                >
-                                  Reincorporar
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
+                                  size="icon"
+                                  title="Eliminar comprobante"
                                   onClick={() => {
-                                    setComprobanteToExcluir(comp);
-                                    setModalExcluirOpen(true);
+                                    setComprobanteToEliminar(comp);
+                                    setModalEliminarOpen(true);
                                   }}
-                                  className="h-7 text-[11px] text-rose-600"
+                                  className="h-7 w-7 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                                 >
-                                  Excluir
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </Button>
-                              )}
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1215,7 +1289,16 @@ export default function ContadorSirePage() {
                         className="border-amber-300 text-amber-800 dark:text-amber-300 gap-1.5"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Sí: Adjuntar recibo faltante
+                        Sí: Agregar comprobante
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setModalImportTxtOpen(true)}
+                        className="border-indigo-300 text-indigo-700 dark:text-indigo-300 gap-1.5"
+                      >
+                        <UploadCloud className="w-3.5 h-3.5" />
+                        Importar TXT
                       </Button>
                       <Button
                         size="sm"
@@ -1479,130 +1562,47 @@ export default function ContadorSirePage() {
           </div>
         )}
 
-        {/* ========================================================= */}
-        {/* MODAL: AGREGAR RECIBO MANUAL (SERVICIOS PÚBLICOS LUZ/AGUA) */}
-        {/* ========================================================= */}
-        {modalManualOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
-                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Plus className="w-5 h-5 text-blue-600" />
-                  Agregar Recibo de Servicios Públicos (Manual)
-                </h3>
-                <button
-                  onClick={() => setModalManualOpen(false)}
-                  className="text-slate-400"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-500">
-                Los recibos de agua, luz o telecomunicaciones muchas veces no se sincronizan automáticamente en el SIRE y deben registrarse con Tipo 14 para acreditar crédito fiscal.
-              </p>
-
-              <form onSubmit={handleAgregarManualSubmit} className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <Label>Serie</Label>
-                    <Input
-                      required
-                      value={manualData.serie}
-                      onChange={(e) => setManualData({ ...manualData, serie: e.target.value })}
-                      placeholder="S001"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label>Número</Label>
-                    <Input
-                      required
-                      value={manualData.numero}
-                      onChange={(e) => setManualData({ ...manualData, numero: e.target.value })}
-                      placeholder="00129481"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <Label>RUC Emisor (Prestador)</Label>
-                    <Input
-                      required
-                      value={manualData.emisor_ruc}
-                      onChange={(e) => setManualData({ ...manualData, emisor_ruc: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label>Razón Social Emisor</Label>
-                    <Input
-                      required
-                      value={manualData.emisor_razon_social}
-                      onChange={(e) => setManualData({ ...manualData, emisor_razon_social: e.target.value })}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <Label>Base Imponible</Label>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      required
-                      value={manualData.base_imponible}
-                      onChange={(e) => {
-                        const base = parseFloat(e.target.value) || 0;
-                        const igv = Math.round(base * 0.18 * 100) / 100;
-                        setManualData({
-                          ...manualData,
-                          base_imponible: base,
-                          igv: igv,
-                          monto_total: Math.round((base + igv) * 100) / 100
-                        });
-                      }}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label>IGV (18%)</Label>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={manualData.igv}
-                      readOnly
-                      className="bg-slate-100 dark:bg-slate-800"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label>Total</Label>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={manualData.monto_total}
-                      readOnly
-                      className="bg-slate-100 dark:bg-slate-800 font-bold"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-3">
-                  <Button variant="outline" type="button" size="sm" onClick={() => setModalManualOpen(false)}>
-                    Cancelar
-                  </Button>
-                  <Button type="submit" size="sm" className="bg-blue-600 text-white">
-                    Guardar e Incluir al RCE
-                  </Button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* ========================================================= */}
-        {/* MODAL: DIAGNÓSTICO Y CONEXIÓN API SUNAT SIRE             */}
-        {/* ========================================================= */}
-
       </div>
+
+      {/* ========================================================= */}
+      {/* MODALES: AGREGAR COMPROBANTE, IMPORTAR TXT MASIVO, ELIMINAR */}
+      {/* ========================================================= */}
+      <ModalAgregarComprobanteSire
+        open={modalManualOpen}
+        onClose={() => setModalManualOpen(false)}
+        cliente={clienteSeleccionado}
+        periodo={selectedPeriodo}
+        tipoRegistro={sireTipo}
+        submitting={manualSubmitting}
+        onSubmit={handleAgregarManualSubmit}
+      />
+
+      <ModalImportarTxtMasivoSire
+        open={modalImportTxtOpen}
+        onClose={() => setModalImportTxtOpen(false)}
+        cliente={clienteSeleccionado}
+        periodo={selectedPeriodo}
+        tipoRegistro={sireTipo}
+        importing={importTxtSubmitting}
+        onImport={handleImportarTxtSubmit}
+      />
+
+      <ModalEliminarComprobanteSire
+        open={modalEliminarOpen}
+        comprobante={comprobanteToEliminar}
+        tieneCredenciales={Boolean(clienteSeleccionado?.sunat_client_id && clienteSeleccionado?.usuario_sol)}
+        deleting={eliminandoComp}
+        onClose={() => {
+          setModalEliminarOpen(false);
+          setComprobanteToEliminar(null);
+        }}
+        onConfirm={handleEliminarConfirm}
+      />
+
+      {/* ========================================================= */}
+      {/* MODAL: DIAGNÓSTICO Y CONEXIÓN API SUNAT SIRE             */}
+      {/* ========================================================= */}
+
       {modalSireApiOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in">
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">

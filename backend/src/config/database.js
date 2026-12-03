@@ -350,8 +350,24 @@ export async function initDatabase() {
       table.integer('transaccion_id').unsigned().references('id').inTable('transacciones').nullable();
       table.text('motivo_exclusion').nullable();
       table.boolean('es_manual').defaultTo(false); // Para recibos de luz, agua añadidos manualmente
+      table.string('cod_car', 40).nullable();
+      table.string('tipo_doc_identidad', 5).defaultTo('6');
+      table.jsonb('datos_adicionales').nullable();
+      table.string('ticket_envio_sunat', 50).nullable();
       table.timestamp('created_at').defaultTo(db.fn.now());
     });
+  } else {
+    const newSireCols = [
+      ['cod_car', (t) => t.string('cod_car', 40).nullable()],
+      ['tipo_doc_identidad', (t) => t.string('tipo_doc_identidad', 5).defaultTo('6')],
+      ['datos_adicionales', (t) => t.jsonb('datos_adicionales').nullable()],
+      ['ticket_envio_sunat', (t) => t.string('ticket_envio_sunat', 50).nullable()]
+    ];
+    for (const [col, defFn] of newSireCols) {
+      if (!(await db.schema.hasColumn('sire_comprobantes', col))) {
+        await db.schema.alterTable('sire_comprobantes', defFn);
+      }
+    }
   }
 
   // 13. Tabla: declaraciones_mensuales (Cálculo de IGV y Renta Mensual, Proyección SUNAT y NPS)
