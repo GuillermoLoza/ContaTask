@@ -311,7 +311,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
       },
       {
         id: "notificaciones",
-        label: "Notificaciones SUNAT",
+        label: "Notificaciones",
         icon: BellRing,
         href: "/contador/notificaciones",
         active: pathname.startsWith("/contador/notificaciones"),
