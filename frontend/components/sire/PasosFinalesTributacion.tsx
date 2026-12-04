@@ -314,9 +314,6 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
       <div className="space-y-5 animate-fade-in">
         <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <Badge className="w-fit mb-1.5 bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]">
-              Paso 3 TO-BE • Enviar Propuesta Final a SUNAT (Libros Electrónicos)
-            </Badge>
             <CardTitle className="text-base font-bold">
               Cierre de Libros Electrónicos (RCE y RVIE) — Periodo {selectedPeriodo}
             </CardTitle>
@@ -385,7 +382,7 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
         <div className="flex items-center justify-between pt-2">
           <Button type="button" variant="outline" onClick={() => setPasoActual(2)} className="gap-2 text-xs">
             <ArrowLeft className="h-4 w-4" />
-            Volver al Paso 2
+            Volver
           </Button>
           <Button
             type="button"
@@ -410,9 +407,6 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
       <div className="space-y-5 animate-fade-in">
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <Badge className="mb-1 bg-indigo-100 text-indigo-800 border-indigo-200 text-[10px]">
-              Paso 4 TO-BE • Calcular Impuestos y Comparar con SUNAT
-            </Badge>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Cálculo de Impuestos (Form. 621) vs Proyección SUNAT — {clienteSeleccionado?.razon_social}
             </h2>
@@ -572,7 +566,7 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
         <div className="flex items-center justify-between pt-2">
           <Button type="button" variant="outline" onClick={() => setPasoActual(3)} className="gap-2 text-xs">
             <ArrowLeft className="h-4 w-4" />
-            Volver al Paso 3
+            Volver
           </Button>
           <Button
             type="button"
@@ -592,9 +586,6 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
       <div className="space-y-5 animate-fade-in">
         <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <Badge className="w-fit mb-1.5 bg-blue-100 text-blue-800 border-blue-200 text-[10px]">
-              Paso 5 TO-BE • Declaración Jurada, Constancia, NPS y Notificación al Cliente
-            </Badge>
             <CardTitle className="text-base font-bold">
               Presentar DJ Form. 621, Descargar Constancia / NPS y Notificar al Cliente
             </CardTitle>
@@ -716,7 +707,7 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
         <div className="flex items-center justify-between pt-2">
           <Button type="button" variant="outline" onClick={() => setPasoActual(4)} className="gap-2 text-xs">
             <ArrowLeft className="h-4 w-4" />
-            Volver al Paso 4
+            Volver
           </Button>
           <Button
             type="button"
@@ -740,9 +731,6 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
       <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <Badge className="mb-1.5 bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]">
-              Paso 6 TO-BE • Pago de Tributos del Cliente & Registro Contable
-            </Badge>
             <CardTitle className="text-base font-bold flex items-center gap-2">
               <CreditCard className="h-4 w-4 text-emerald-600" />
               Registrar Comprobante de Pago Subido por el Cliente
@@ -880,7 +868,7 @@ export function PasosFinalesTributacion(props: PasosFinalesTributacionProps) {
       <div className="flex items-center justify-between pt-2">
         <Button type="button" variant="outline" onClick={() => setPasoActual(5)} className="gap-2 text-xs">
           <ArrowLeft className="h-4 w-4" />
-          Volver al Paso 5
+          Volver
         </Button>
       </div>
     </div>

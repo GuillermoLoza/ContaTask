@@ -332,7 +332,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
       },
       {
         id: "sunat",
-        label: "Buzón SOL & SUNAT",
+        label: "Buzón SOL",
         icon: ShieldCheck,
         href: "/contador/sunat",
         active: pathname.startsWith("/contador/sunat"),

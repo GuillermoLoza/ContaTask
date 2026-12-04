@@ -86,7 +86,7 @@ export default function ContadorNotificacionesPage() {
             <div>
               <CardTitle className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <BellRing className="h-5 w-5 text-blue-600" />
-                Bitácora de Notificaciones SUNAT (Auditoría Multicanal)
+                Notificaciones
               </CardTitle>
             </div>
 

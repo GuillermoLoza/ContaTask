@@ -172,37 +172,11 @@ export default function ContadorSunatPage() {
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5 tracking-tight">
             <ShieldCheck className="h-6 w-6 text-blue-600 dark:text-blue-400" />
-            SUNAT Operaciones en Línea (SOL) & Buzón Electrónico
+            Buzón Electrónico
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Botón Masivo: Obtiene notificaciones de todos los clientes */}
-          <Button
-            size="sm"
-            onClick={() => handleSincronizarBuzonTodos()}
-            disabled={sincronizandoBuzon}
-            className="text-xs h-9 bg-blue-600 hover:bg-blue-700 text-white gap-1.5 cursor-pointer shadow-xs font-semibold"
-            title="Sincroniza y descarga las notificaciones del Buzón SOL de todas las empresas MYPE a la vez"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${sincronizandoBuzon ? "animate-spin" : ""}`} />
-            {sincronizandoBuzon ? "Sincronizando..." : "Sincronizar Todos los Clientes"}
-          </Button>
-
-          {/* Botón Cliente Específico si hay uno seleccionado en el filtro */}
-          {filtroBuzonClienteId !== "TODOS" && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => handleSincronizarBuzon(Number(filtroBuzonClienteId))}
-              disabled={sincronizandoBuzon}
-              className="text-xs h-9 gap-1.5 cursor-pointer shadow-xs border-indigo-200 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-              title="Sincronizar únicamente el buzón de la empresa seleccionada"
-            >
-              <Inbox className="h-3.5 w-3.5" />
-              Sincronizar Cliente Filtrado
-            </Button>
-          )}
 
           <Button
             size="sm"
@@ -322,11 +296,8 @@ export default function ContadorSunatPage() {
               <div>
                 <CardTitle className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <Inbox className="h-5 w-5 text-blue-600" />
-                  Buzón Electrónico SUNAT: Notificaciones y Mensajes Reales
+                  Buzón Electrónico
                 </CardTitle>
-                <CardDescription className="text-xs text-slate-500">
-                  Actos administrativos oficiales con validez legal y comunicaciones informativas (SIRE, reportes CPE, cronogramas).
-                </CardDescription>
               </div>
 
               {/* Filtros de Empresa, Estado y Sincronización */}
@@ -433,7 +404,6 @@ export default function ContadorSunatPage() {
                     <th className="p-3">Fecha</th>
                     <th className="p-3">Categoría</th>
                     <th className="p-3">Código / N°</th>
-                    <th className="p-3">Tipo Documento</th>
                     <th className="p-3">Cliente</th>
                     <th className="p-3">Asunto / Resumen</th>
                     <th className="p-3 text-center">Plazo Subsanación</th>
@@ -464,9 +434,6 @@ export default function ContadorSunatPage() {
                       </td>
                       <td className="p-3 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                         {msg.numero_notificacion}
-                      </td>
-                      <td className="p-3 whitespace-nowrap">
-                        {getTipoDocumentoBadge(msg.tipo_documento)}
                       </td>
                       <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         {msg.cliente_razon_social || msg.cliente_ruc}
@@ -515,7 +482,7 @@ export default function ContadorSunatPage() {
 
                   {mensajesFiltrados.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="p-8 text-center text-slate-400">
+                      <td colSpan={8} className="p-8 text-center text-slate-400">
                         {buzonLoading ? "Cargando notificaciones de Buzón SOL..." : "No se registraron notificaciones con los filtros seleccionados."}
                       </td>
                     </tr>
