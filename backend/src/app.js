@@ -27,6 +27,7 @@ const app = express();
 // Middlewares de seguridad y utilidad
 app.use(helmet({
   contentSecurityPolicy: false,
+  xFrameOptions: false,
   crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 

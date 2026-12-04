@@ -520,6 +520,44 @@ export const api = {
     return `${API_BASE_URL}/documentos/${id}/file${download ? "?download=true" : ""}`;
   },
 
+  fetchDocumentoBlobUrl: async (id: number): Promise<string> => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/documentos/${id}/file`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      throw new Error("No se pudo cargar el documento adjunto.");
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
+
+  downloadDocumento: async (id: number, filename?: string): Promise<void> => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/documentos/${id}/file?download=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      let msg = "No se pudo descargar el documento adjunto.";
+      try {
+        const err = await res.json();
+        msg = err.error || err.message || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || `documento_${id}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
   // Notificaciones
   enviarNotificacion: (payload: {
     clienteId: number;

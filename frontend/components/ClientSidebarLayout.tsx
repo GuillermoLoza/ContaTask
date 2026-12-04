@@ -528,13 +528,17 @@ export function ClientSidebarLayout({ children }: ClientSidebarLayoutProps) {
                 </DialogDescription>
               </div>
               {docVisorId && (
-                <a
-                  href={api.getDocumentoFileUrl(docVisorId, true)}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                <button
+                  type="button"
+                  onClick={() =>
+                    api.downloadDocumento(docVisorId, docVisorNombre).catch((err) =>
+                      window.alert(err.message || "Error al descargar documento")
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" /> Descargar
-                </a>
+                </button>
               )}
             </div>
           </DialogHeader>

@@ -222,11 +222,21 @@ export function ClientePortalProvider({ children }: { children: React.ReactNode 
     }
   };
 
-  const abrirVisor = (docId: number, nombre: string) => {
+  const abrirVisor = async (docId: number, nombre: string) => {
     setDocVisorId(docId);
     setDocVisorNombre(nombre);
-    setDocVisorUrl(api.getDocumentoFileUrl(docId, false));
+    if (docVisorUrl && docVisorUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(docVisorUrl);
+    }
+    setDocVisorUrl(null);
     setVisorModalOpen(true);
+    try {
+      const blobUrl = await api.fetchDocumentoBlobUrl(docId);
+      setDocVisorUrl(blobUrl);
+    } catch (err: any) {
+      console.error("Error al cargar documento:", err);
+      setDocVisorUrl(null);
+    }
   };
 
   const renderBadgeEstado = (estado: string) => {

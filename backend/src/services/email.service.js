@@ -19,15 +19,64 @@ class EmailService {
       console.warn('No se pudo cargar email_config.json:', e.message);
     }
 
-    this.smtpConfig = {
+    this.smtpConfig = this._resolveSmtpSettings({
       host: savedConfig.host || config.smtp.host || 'smtp.ethereal.email',
       port: savedConfig.port || config.smtp.port || 587,
       secure: savedConfig.secure !== undefined ? Boolean(savedConfig.secure) : config.smtp.port === 465,
       user: savedConfig.user || config.smtp.user || '',
       pass: savedConfig.pass || config.smtp.pass || '',
       from: savedConfig.from || config.smtp.from || '"Estudio Contable Lozano & Asociados" <notificaciones@contatask.pe>'
-    };
+    });
     this.transporter = null;
+  }
+
+  /**
+   * Auto-detecta el servidor SMTP real cuando el usuario usa Gmail u Outlook
+   * pero quedó el host por defecto (smtp.ethereal.email), y limpia App Passwords de Google.
+   */
+  _resolveSmtpSettings(cfg) {
+    const user = String(cfg.user || '').trim();
+    const domain = user.includes('@') ? user.split('@')[1].toLowerCase() : '';
+    let host = String(cfg.host || '').trim();
+    let port = Number(cfg.port) || 587;
+    let secure = cfg.secure !== undefined ? Boolean(cfg.secure) : port === 465;
+    let pass = String(cfg.pass || '');
+
+    if (!host || (host === 'smtp.ethereal.email' && domain && domain !== 'ethereal.email')) {
+      if (domain === 'gmail.com') {
+        host = 'smtp.gmail.com';
+        if (![465, 587].includes(port)) port = 465;
+        secure = port === 465;
+      } else if (['outlook.com', 'hotmail.com', 'live.com'].includes(domain)) {
+        host = 'smtp.office365.com';
+        port = 587;
+        secure = false;
+      }
+    }
+
+    const noSpaces = pass.replace(/\s+/g, '');
+    if (host.includes('gmail.com') && noSpaces.length === 16) {
+      pass = noSpaces;
+    }
+
+    return {
+      ...cfg,
+      host: host || 'smtp.ethereal.email',
+      port,
+      secure,
+      user,
+      pass
+    };
+  }
+
+  _formatFrom(from, user) {
+    const f = String(from || '').trim();
+    const u = String(user || '').trim();
+    if (!f) return u || 'notificaciones@contatask.pe';
+    if (!f.includes('@') && u.includes('@')) {
+      return `"${f.replace(/"/g, '')}" <${u}>`;
+    }
+    return f;
   }
 
   /**
@@ -78,16 +127,19 @@ class EmailService {
    * Actualiza la configuración SMTP en memoria
    */
   updateConfig({ host, port, user, pass, from, secure }) {
-    if (host !== undefined) this.smtpConfig.host = host;
-    if (port !== undefined) this.smtpConfig.port = Number(port);
-    if (user !== undefined) this.smtpConfig.user = user;
-    if (pass !== undefined) this.smtpConfig.pass = pass;
-    if (from !== undefined) this.smtpConfig.from = from;
+    const nextCfg = { ...this.smtpConfig };
+    if (host !== undefined) nextCfg.host = host;
+    if (port !== undefined) nextCfg.port = Number(port);
+    if (user !== undefined) nextCfg.user = user;
+    if (pass !== undefined) nextCfg.pass = pass;
+    if (from !== undefined) nextCfg.from = from;
     if (secure !== undefined) {
-      this.smtpConfig.secure = Boolean(secure);
+      nextCfg.secure = Boolean(secure);
     } else if (port !== undefined) {
-      this.smtpConfig.secure = Number(port) === 465;
+      nextCfg.secure = Number(port) === 465;
     }
+
+    this.smtpConfig = this._resolveSmtpSettings(nextCfg);
 
     // Resetear transporter para recrearlo en el siguiente envío
     this.transporter = null;
@@ -105,7 +157,7 @@ class EmailService {
       secure: this.smtpConfig.secure,
       user: this.smtpConfig.user ? `${this.smtpConfig.user.substring(0, 3)}***@${this.smtpConfig.user.split('@')[1] || 'smtp'}` : '',
       rawUser: this.smtpConfig.user || '',
-      from: this.smtpConfig.from,
+      from: this._formatFrom(this.smtpConfig.from, this.smtpConfig.user),
       isConfigured: Boolean(this.smtpConfig.user && this.smtpConfig.pass),
       mode: !this.smtpConfig.user ? 'SIMULADO_LOCAL' : 'SMTP_ACTIVO'
     };
@@ -115,11 +167,14 @@ class EmailService {
    * Probar conexión SMTP
    */
   async testConnection({ testEmail, customHost, customPort, customUser, customPass, customSecure }) {
-    const host = customHost || this.smtpConfig.host;
-    const port = customPort ? Number(customPort) : this.smtpConfig.port;
-    const user = customUser !== undefined ? customUser : this.smtpConfig.user;
-    const pass = customPass !== undefined ? customPass : this.smtpConfig.pass;
-    const secure = customSecure !== undefined ? Boolean(customSecure) : port === 465;
+    const resolved = this._resolveSmtpSettings({
+      host: customHost || this.smtpConfig.host,
+      port: customPort ? Number(customPort) : this.smtpConfig.port,
+      user: customUser !== undefined ? customUser : this.smtpConfig.user,
+      pass: customPass !== undefined ? customPass : this.smtpConfig.pass,
+      secure: customSecure !== undefined ? Boolean(customSecure) : (customPort ? Number(customPort) === 465 : this.smtpConfig.secure)
+    });
+    const { host, port, user, pass, secure } = resolved;
 
     let testTransporter;
 
@@ -139,7 +194,7 @@ class EmailService {
     let sendResult = null;
     if (testEmail) {
       const info = await testTransporter.sendMail({
-        from: this.smtpConfig.from,
+        from: this._formatFrom(this.smtpConfig.from, this.smtpConfig.user),
         to: testEmail,
         subject: 'Prueba de Conexión SMTP - ContaTask',
         text: 'Este es un correo de prueba enviado desde el sistema de gestión contable ContaTask para validar la operatividad del servidor de correo.',
@@ -153,7 +208,7 @@ class EmailService {
               <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 12px; margin-bottom: 16px; color: #166534; font-weight: bold; text-align: center;">
                 ✓ ¡Conexión SMTP Establecida con Éxito!
               </div>
-              <p>El servidor de correo ha sido configurado correctamente en <strong>ContaTask</strong>. Ahora puede despachar notificaciones tributarias SUNAT, avisos de vencimiento y requerimientos de sustento contable.</p>
+              <p>El servidor de correo ha sido configurado correctamente en <strong>ContaTask</strong>. Ahora puede enviar notificaciones tributarias SUNAT, avisos de vencimiento y requerimientos de sustento contable.</p>
               <div style="margin-top: 16px; padding: 12px; background: #f8fafc; border-radius: 6px; font-size: 12px; color: #64748b;">
                 <strong>Servidor:</strong> ${host}:${port} (${secure ? 'SSL' : 'TLS/STARTTLS'})<br/>
                 <strong>Usuario emisor:</strong> ${user || 'Simulador local'}<br/>
@@ -478,7 +533,7 @@ class EmailService {
     }
 
     const mailOptions = {
-      from: this.smtpConfig.from,
+      from: this._formatFrom(this.smtpConfig.from, this.smtpConfig.user),
       to,
       subject: finalSubject,
       text: finalText,
@@ -493,7 +548,7 @@ class EmailService {
       try {
         const cli = await Cliente.findById(clienteId);
         if (cli) validClienteId = Number(clienteId);
-      } catch {}
+      } catch { }
     }
 
     let validTransaccionId = null;
@@ -501,7 +556,7 @@ class EmailService {
       try {
         const trx = await Transaccion.findById(transaccionId);
         if (trx) validTransaccionId = Number(transaccionId);
-      } catch {}
+      } catch { }
     }
 
     try {

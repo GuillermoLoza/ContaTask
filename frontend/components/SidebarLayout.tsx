@@ -550,9 +550,6 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
             <DialogTitle className="text-base font-bold">
               {clienteParaNotificar ? "Notificar Vencimiento SUNAT" : "Solicitar Documento"}
             </DialogTitle>
-            <DialogDescription className="text-xs">
-              Envío multicanal mediante WhatsApp API oficial y correo electrónico con contingencia automática.
-            </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-3 text-xs">
@@ -601,7 +598,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
               </div>
             </div>
 
-            {canalEnvio === "WHATSAPP" && (
+            {/*canalEnvio === "WHATSAPP" && (
               <div className="flex items-center gap-2 p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200">
                 <input
                   type="checkbox"
@@ -614,7 +611,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                   Simular falla de WhatsApp (Prueba de contingencia automática a correo)
                 </label>
               </div>
-            )}
+            )*/}
 
             <div className="space-y-1">
               <Label htmlFor="customMensaje" className="text-xs">Mensaje Adicional (Opcional):</Label>
@@ -633,7 +630,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                 <div className="flex items-center gap-1.5 font-bold">
                   {resultadoEnvio.estado === "ENVIADO" ? (
                     <span className="text-emerald-600 flex items-center gap-1">
-                      <CheckCircle2 className="h-4 w-4" /> Despacho Exitoso
+                      <CheckCircle2 className="h-4 w-4" /> Envío Exitoso
                     </span>
                   ) : resultadoEnvio.estado === "RESPALDO_ENVIADO" ? (
                     <span className="text-blue-600 flex items-center gap-1">
@@ -664,7 +661,7 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
               className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5 cursor-pointer"
             >
               <Send className="h-3.5 w-3.5" />
-              {solicitudEnviando ? "Despachando..." : "Despachar Notificación"}
+              {solicitudEnviando ? "Enviando..." : "Enviar Notificación"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -772,18 +769,19 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
                 <DialogTitle className="text-base font-bold truncate max-w-md">
                   {docVisorNombre}
                 </DialogTitle>
-                <DialogDescription className="text-xs">
-                  Visor de documento contable en formato original
-                </DialogDescription>
               </div>
               {docVisorId && (
-                <a
-                  href={api.getDocumentoFileUrl(docVisorId, true)}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                <button
+                  type="button"
+                  onClick={() =>
+                    api.downloadDocumento(docVisorId, docVisorNombre).catch((err) =>
+                      window.alert(err.message || "Error al descargar documento")
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" /> Descargar
-                </a>
+                </button>
               )}
             </div>
           </DialogHeader>

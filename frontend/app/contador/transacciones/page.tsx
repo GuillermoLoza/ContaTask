@@ -7,6 +7,9 @@ import {
   Eye,
   Send,
   CheckCircle2,
+  Download,
+  FileCode2,
+  FileText,
   Plus,
   X
 } from "lucide-react";
@@ -83,6 +86,153 @@ export default function ContadorTransaccionesPage() {
     setModalCrearOpen(true);
   };
 
+  const descargarArchivoTexto = (contenido: string, filename: string, mimeType: string) => {
+    const blob = new Blob([contenido], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const formatFechaDmy = (raw?: string | null) => {
+    if (!raw) return "";
+    const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : String(raw);
+  };
+
+  const escapeXml = (val: unknown) =>
+    String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+
+  const mapTipoDocConcar = (tipo?: string) => {
+    const t = String(tipo || "").toUpperCase();
+    if (t.includes("FACTURA") || t === "01") return { concar: "FT", sunat: "01" };
+    if (t.includes("BOLETA") || t === "03") return { concar: "BV", sunat: "03" };
+    if (t.includes("HONORARIO") || t === "02") return { concar: "RH", sunat: "02" };
+    if (t.includes("CREDITO") || t === "07") return { concar: "NC", sunat: "07" };
+    if (t.includes("DEBITO") || t === "08") return { concar: "ND", sunat: "08" };
+    return { concar: "VR", sunat: "00" };
+  };
+
+  const handleExportarTxt = () => {
+    if (transaccionesFiltradas.length === 0) return;
+    const header = [
+      "ID",
+      "PERIODO",
+      "FECHA_EMISION",
+      "CLIENTE_RUC",
+      "CLIENTE_RAZON_SOCIAL",
+      "TIPO_OPERACION",
+      "TIPO_COMPROBANTE",
+      "NUMERO_COMPROBANTE",
+      "EMISOR_RUC",
+      "EMISOR_RAZON_SOCIAL",
+      "MONEDA",
+      "BASE_IMPONIBLE",
+      "IGV",
+      "MONTO_TOTAL",
+      "REQUIERE_BANCARIZACION",
+      "ESTADO_SUSTENTO",
+      "TOTAL_ADJUNTOS",
+      "ARCHIVO_ADJUNTO",
+      "OBSERVACIONES"
+    ].join("|");
+
+    const rows = transaccionesFiltradas.map((t) => {
+      const total = Number(t.monto_total || 0);
+      const igv = Number(t.monto_igv || 0);
+      const base = Math.round((total - igv) * 100) / 100;
+      return [
+        t.id,
+        t.periodo,
+        formatFechaDmy(t.fecha_emision),
+        t.cliente_ruc || "",
+        (t.cliente_razon_social || "").replace(/\|/g, " "),
+        t.tipo_operacion,
+        t.comprobante_tipo,
+        t.numero_comprobante,
+        t.emisor_ruc || "",
+        (t.emisor_razon_social || "").replace(/\|/g, " "),
+        t.moneda || "PEN",
+        base.toFixed(2),
+        igv.toFixed(2),
+        total.toFixed(2),
+        t.requiere_bancarizacion ? "SI" : "NO",
+        t.estado_sustento,
+        t.total_documentos || 0,
+        (t.ultimo_documento_nombre || "").replace(/\|/g, " "),
+        (t.observaciones || "").replace(/[\r\n|]+/g, " ")
+      ].join("|");
+    });
+
+    const fecha = new Date().toISOString().slice(0, 10);
+    descargarArchivoTexto([header, ...rows].join("\r\n"), `documentos_metadata_${fecha}.txt`, "text/plain;charset=utf-8");
+  };
+
+  const handleExportarXmlConcar = () => {
+    if (transaccionesFiltradas.length === 0) return;
+    const fechaGen = new Date().toISOString();
+    const nodos = transaccionesFiltradas.map((t, idx) => {
+      const total = Number(t.monto_total || 0);
+      const igv = Number(t.monto_igv || 0);
+      const base = Math.round((total - igv) * 100) / 100;
+      const esVenta = t.tipo_operacion === "VENTA" || t.tipo_operacion === "INGRESO";
+      const subdiario = esVenta ? "04" : t.comprobante_tipo?.includes("HONORARIO") ? "06" : "05";
+      const mes = String(t.periodo || "").split("-")[1] || "01";
+      const cnumcon = `${mes}${String(idx + 1).padStart(4, "0")}`;
+      const monedaConcar = String(t.moneda || "PEN").toUpperCase() === "USD" ? "US" : "MN";
+      const docMap = mapTipoDocConcar(t.comprobante_tipo);
+      const fecDoc = formatFechaDmy(t.fecha_emision);
+      const anexoRuc = t.emisor_ruc || t.cliente_ruc || "";
+      const anexoNombre = t.emisor_razon_social || t.cliente_razon_social || "";
+      const glosa = t.observaciones || `${t.comprobante_tipo} ${t.numero_comprobante} - ${anexoNombre}`;
+      const ctaBase = esVenta ? "701211" : "601101";
+      const ctaIgv = "401111";
+      const ctaTotal = esVenta ? "121201" : "421201";
+
+      return `  <Comprobante>
+    <Id>${escapeXml(t.id)}</Id>
+    <Periodo>${escapeXml(t.periodo)}</Periodo>
+    <Subdiario>${escapeXml(subdiario)}</Subdiario>
+    <CNUMCON>${escapeXml(cnumcon)}</CNUMCON>
+    <ClienteRuc>${escapeXml(t.cliente_ruc || "")}</ClienteRuc>
+    <ClienteRazonSocial>${escapeXml(t.cliente_razon_social || "")}</ClienteRazonSocial>
+    <TipoOperacion>${escapeXml(t.tipo_operacion)}</TipoOperacion>
+    <CTIPDOC>${escapeXml(docMap.concar)}</CTIPDOC>
+    <CodSunat>${escapeXml(docMap.sunat)}</CodSunat>
+    <CNUMDOC>${escapeXml(t.numero_comprobante)}</CNUMDOC>
+    <CFECDOC>${escapeXml(fecDoc)}</CFECDOC>
+    <CFECVEN>${escapeXml(fecDoc)}</CFECVEN>
+    <CMONEDA>${escapeXml(monedaConcar)}</CMONEDA>
+    <CCODANE>${escapeXml(anexoRuc)}</CCODANE>
+    <RazonSocialAnexo>${escapeXml(anexoNombre)}</RazonSocialAnexo>
+    <BaseImponible>${base.toFixed(2)}</BaseImponible>
+    <IGV>${igv.toFixed(2)}</IGV>
+    <ImporteTotal>${total.toFixed(2)}</ImporteTotal>
+    <CGLOSA>${escapeXml(glosa)}</CGLOSA>
+    <EstadoSustento>${escapeXml(t.estado_sustento)}</EstadoSustento>
+    <ArchivoAdjunto>${escapeXml(t.ultimo_documento_nombre || "")}</ArchivoAdjunto>
+    <AsientoDetalle>
+      <Linea CSECUEN="0001" CUNCTA="${ctaBase}" CCODANE="${escapeXml(anexoRuc)}" DebeHaber="${esVenta ? "H" : "D"}" Importe="${base.toFixed(2)}" />
+      <Linea CSECUEN="0002" CUNCTA="${ctaIgv}" CCODANE="${escapeXml(anexoRuc)}" DebeHaber="${esVenta ? "H" : "D"}" Importe="${igv.toFixed(2)}" />
+      <Linea CSECUEN="0003" CUNCTA="${ctaTotal}" CCODANE="${escapeXml(anexoRuc)}" DebeHaber="${esVenta ? "D" : "H"}" Importe="${total.toFixed(2)}" />
+    </AsientoDetalle>
+  </Comprobante>`;
+    });
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\r\n<ConcarComprobantes generadoEn="${escapeXml(fechaGen)}" total="${transaccionesFiltradas.length}">\r\n${nodos.join("\r\n")}\r\n</ConcarComprobantes>`;
+    const fecha = new Date().toISOString().slice(0, 10);
+    descargarArchivoTexto(xml, `concar_comprobantes_${fecha}.xml`, "application/xml;charset=utf-8");
+  };
+
   const handleCrearDocumento = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorCrear(null);
@@ -153,10 +303,32 @@ export default function ContadorTransaccionesPage() {
                 </CardTitle>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" className="text-xs font-mono">
                   {transaccionesFiltradas.length} documentos filtrados
                 </Badge>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportarTxt}
+                  disabled={transaccionesFiltradas.length === 0}
+                  className="h-8 text-xs gap-1.5 cursor-pointer"
+                  title="Exportar metadata de los documentos filtrados en TXT"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Exportar TXT
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportarXmlConcar}
+                  disabled={transaccionesFiltradas.length === 0}
+                  className="h-8 text-xs gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40 cursor-pointer"
+                  title="Exportar comprobantes en XML"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  XML
+                </Button>
                 <Button
                   size="sm"
                   onClick={abrirModalNuevoDocumento}
@@ -235,7 +407,7 @@ export default function ContadorTransaccionesPage() {
                     >
                       <td className="p-3 whitespace-nowrap">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">{trx.periodo}</div>
-                        <div className="text-[11px] text-slate-500">{trx.fecha_emision}</div>
+                        <div className="text-[11px] text-slate-500">{formatFechaDmy(trx.fecha_emision) || "-"}</div>
                       </td>
                       <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 max-w-[140px] truncate" title={trx.cliente_razon_social}>
                         {trx.cliente_razon_social}
@@ -265,15 +437,31 @@ export default function ContadorTransaccionesPage() {
                       <td className="p-3 text-right">
                         <div className="flex items-center justify-end gap-1">
                           {trx.ultimo_documento_id && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => abrirVisor(trx.ultimo_documento_id!, trx.ultimo_documento_nombre || "sustento")}
-                              className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
-                              title="Ver documento adjunto"
-                            >
-                              <Eye className="h-3 w-3" /> Ver
-                            </Button>
+                            <>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => abrirVisor(trx.ultimo_documento_id!, trx.ultimo_documento_nombre || "sustento")}
+                                className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
+                                title="Ver documento adjunto"
+                              >
+                                <Eye className="h-3 w-3" /> Ver
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  api.downloadDocumento(
+                                    trx.ultimo_documento_id!,
+                                    trx.ultimo_documento_nombre || `documento_${trx.ultimo_documento_id}`
+                                  ).catch((err) => window.alert(err.message || "Error al descargar adjunto"))
+                                }
+                                className="h-7 px-2 text-[11px] gap-1 cursor-pointer text-blue-600 border-blue-200 hover:bg-blue-50 dark:border-blue-900 dark:hover:bg-blue-950/40"
+                                title="Descargar documento adjunto"
+                              >
+                                <Download className="h-3 w-3" /> Descargar
+                              </Button>
+                            </>
                           )}
                           <Button
                             size="sm"

@@ -87,6 +87,17 @@ class ImapService {
   }
 
   /**
+   * Formatea errores de ImapFlow (que suelen venir como "Command failed") con el detalle real del servidor
+   */
+  formatImapError(err) {
+    const detail = err?.responseText || err?.response || err?.message || 'Error desconocido';
+    if (err?.authenticationFailed || err?.serverResponseCode === 'AUTHENTICATIONFAILED') {
+      return `Credenciales inválidas en el servidor IMAP (${detail}). Si usa Gmail, ingrese una Contraseña de Aplicación de 16 caracteres en "Ajustes Servidor SMTP / IMAP".`;
+    }
+    return detail;
+  }
+
+  /**
    * Crea una instancia de ImapFlow con la configuración actual
    */
   createClient() {
@@ -97,19 +108,32 @@ class ImapService {
       throw new Error('Debe configurar su correo y contraseña de aplicación en Ajustes de Correo');
     }
 
-    return new ImapFlow({
+    let effectivePass = String(smtpCfg.pass);
+    const noSpaces = effectivePass.replace(/\s+/g, '');
+    if (imapCfg.host === 'imap.gmail.com' && noSpaces.length === 16) {
+      effectivePass = noSpaces;
+    }
+
+    const client = new ImapFlow({
       host: imapCfg.host,
       port: imapCfg.port,
       secure: imapCfg.secure,
       auth: {
         user: imapCfg.user,
-        pass: smtpCfg.pass
+        pass: effectivePass
       },
       logger: false,
       tls: {
         rejectUnauthorized: false
       }
     });
+
+    // Evitar que un socket timeout o error de ImapFlow tumbe el proceso Node.js
+    client.on('error', (err) => {
+      this.ultimoError = this.formatImapError(err);
+    });
+
+    return client;
   }
 
   /**
@@ -121,6 +145,7 @@ class ImapService {
       await client.connect();
       const status = await client.status('INBOX', { messages: true, unseen: true });
       await client.logout();
+      this.ultimoError = null;
       return {
         success: true,
         message: 'Conexión IMAP establecida exitosamente',
@@ -129,7 +154,10 @@ class ImapService {
       };
     } catch (err) {
       await client.logout().catch(() => {});
-      throw new Error(`Error al conectar con el servidor IMAP: ${err.message}`);
+      try { client.close(); } catch {}
+      const msg = this.formatImapError(err);
+      this.ultimoError = msg;
+      throw new Error(`Error al conectar con el servidor IMAP: ${msg}`);
     }
   }
 
@@ -339,9 +367,11 @@ class ImapService {
       };
     } catch (err) {
       await client.logout().catch(() => {});
-      this.ultimoError = err.message;
-      console.error('Error durante la sincronización IMAP:', err);
-      throw new Error(`Fallo en la sincronización IMAP: ${err.message}`);
+      try { client.close(); } catch {}
+      const msg = this.formatImapError(err);
+      this.ultimoError = msg;
+      console.error('Error durante la sincronización IMAP:', msg);
+      throw new Error(`Fallo en la sincronización IMAP: ${msg}`);
     } finally {
       this.sincronizando = false;
     }
