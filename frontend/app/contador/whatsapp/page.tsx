@@ -816,7 +816,7 @@ export default function ContadorWhatsAppPage() {
 
                           <div className="flex items-center justify-between gap-2 mt-1">
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
-                              {conv.last_from_me === 1 && (
+                              {Boolean(conv.last_from_me) && (
                                 <CheckCheck className="h-3 w-3 text-sky-500 shrink-0" />
                               )}
                               <span className="truncate">{conv.last_message || "Sin mensajes"}</span>
@@ -938,7 +938,7 @@ export default function ContadorWhatsAppPage() {
                       </div>
                     ) : (
                       mensajes.map((m, idx) => {
-                        const isMe = m.from_me === 1;
+                        const isMe = Boolean(m.from_me);
 
                         return (
                           <div

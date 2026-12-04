@@ -129,7 +129,7 @@ export default function ContadorTransaccionesPage() {
   if (loading) {
     return (
       <div className="flex justify-center items-center py-20 text-xs text-slate-500">
-        Cargando matriz de sustentos...
+        Cargando documentos...
       </div>
     );
   }
