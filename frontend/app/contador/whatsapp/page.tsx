@@ -1374,194 +1374,194 @@ export default function ContadorWhatsAppPage() {
           </div>
         )}
 
-        {/* MODAL: INICIAR NUEVO CHAT */}
-        {modalNuevoChat && (
-          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4 animate-fade-in">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Plus className="h-5 w-5 text-emerald-600" />
-                  Nuevo Chat de WhatsApp
-                </h3>
-                <button
-                  onClick={() => setModalNuevoChat(false)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+
+      </div>
+      {/* MODAL: INICIAR NUEVO CHAT */}
+      {modalNuevoChat && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4 animate-fade-in">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Plus className="h-5 w-5 text-emerald-600" />
+                Nuevo Chat de WhatsApp
+              </h3>
+              <button
+                onClick={() => setModalNuevoChat(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              {/* Opción 1: Seleccionar Cliente de la base de datos */}
+              <div className="space-y-1.5">
+                <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {clientes.map((c) => {
+                    const isSelected = clienteSeleccionadoId === c.id;
+                    return (
+                      <div
+                        key={c.id}
+                        onClick={() => {
+                          setClienteSeleccionadoId(c.id);
+                          setNuevoChatNombre(c.razon_social);
+                          if (c.celular) setNuevoChatTelefono(c.celular);
+                        }}
+                        className={`p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${isSelected
+                          ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200"
+                          : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                          }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold truncate">{c.razon_social}</p>
+                          <p className="text-[10px] text-slate-500 font-mono">
+                            RUC: {c.ruc} {c.celular ? `• Cel: ${c.celular}` : "• Sin celular"}
+                          </p>
+                        </div>
+                        {isSelected && <Check className="h-4 w-4 text-emerald-600 shrink-0" />}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="space-y-4 text-xs">
-                {/* Opción 1: Seleccionar Cliente de la base de datos */}
-                <div className="space-y-1.5">
-                  <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-                    {clientes.map((c) => {
-                      const isSelected = clienteSeleccionadoId === c.id;
-                      return (
-                        <div
-                          key={c.id}
-                          onClick={() => {
-                            setClienteSeleccionadoId(c.id);
-                            setNuevoChatNombre(c.razon_social);
-                            if (c.celular) setNuevoChatTelefono(c.celular);
-                          }}
-                          className={`p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${isSelected
-                            ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                            }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold truncate">{c.razon_social}</p>
-                            <p className="text-[10px] text-slate-500 font-mono">
-                              RUC: {c.ruc} {c.celular ? `• Cel: ${c.celular}` : "• Sin celular"}
-                            </p>
-                          </div>
-                          {isSelected && <Check className="h-4 w-4 text-emerald-600 shrink-0" />}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Opción 2: Ingreso directo de número */}
-                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="space-y-1">
-                    <Label htmlFor="numDirecto" className="text-xs font-semibold">
-                      Número Celular (Destino):
-                    </Label>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 text-xs font-mono border border-slate-200 dark:border-slate-700">
-                        +51
-                      </span>
-                      <Input
-                        id="numDirecto"
-                        value={nuevoChatTelefono}
-                        onChange={(e) => setNuevoChatTelefono(e.target.value.replace(/\D/g, ""))}
-                        className="text-xs h-9 font-mono"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <Label htmlFor="nombreDirecto" className="text-xs font-semibold">
-                      Nombre o Razón Social (Opcional):
-                    </Label>
+              {/* Opción 2: Ingreso directo de número */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="space-y-1">
+                  <Label htmlFor="numDirecto" className="text-xs font-semibold">
+                    Número Celular (Destino):
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 text-xs font-mono border border-slate-200 dark:border-slate-700">
+                      +51
+                    </span>
                     <Input
-                      id="nombreDirecto"
-                      placeholder="Ej. Distribuidora del Norte SAC"
-                      value={nuevoChatNombre}
-                      onChange={(e) => setNuevoChatNombre(e.target.value)}
-                      className="text-xs h-9"
+                      id="numDirecto"
+                      value={nuevoChatTelefono}
+                      onChange={(e) => setNuevoChatTelefono(e.target.value.replace(/\D/g, ""))}
+                      className="text-xs h-9 font-mono"
                     />
                   </div>
                 </div>
-              </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setModalNuevoChat(false)}
-                  className="text-xs"
-                >
-                  Cancelar
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={handleCrearNuevoChat}
-                  disabled={!nuevoChatTelefono.trim()}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs gap-1.5"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  Abrir Chat
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* MODAL: SIMULAR RESPUESTA DEL CLIENTE */}
-        {modalSimular && chatActivo && (
-          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 animate-fade-in">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                <div>
-                  <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-amber-500" />
-                    Simular Respuesta Entrante
-                  </h3>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Prueba la recepción en tiempo real desde: {chatActivo.contact_name || chatActivo.phone_number}
-                  </p>
-                </div>
-                <button
-                  onClick={() => setModalSimular(false)}
-                  className="text-slate-400 hover:text-slate-600 p-1"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <p className="text-slate-600 dark:text-slate-300">
-                  Seleccione una respuesta rápida típica de un contribuyente o escriba un mensaje personalizado:
-                </p>
-
-                <div className="space-y-1.5">
-                  {[
-                    "Buenas tardes contador, confirmo que recibí el cronograma. Mañana a primera hora le envío las facturas de ventas.",
-                    "Hola estimado, ya realicé el pago de la boleta de tributos mediante la banca por internet. ¿Le envío la constancia?",
-                    "Estimado asesor contable, acabo de recibir la alerta del Buzón SOL. Por favor indíqueme si requiere que ingresemos a subsanar.",
-                    "Perfecto, adjunto el reporte de inventario valorizado de este cierre de mes."
-                  ].map((txt, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => handleSimularEntrante(txt)}
-                      disabled={simulandoRespuesta}
-                      className="w-full text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-950/30 transition-all text-[11px] leading-relaxed cursor-pointer"
-                    >
-                      💬 "{txt}"
-                    </button>
-                  ))}
-                </div>
-
-                <div className="space-y-1 pt-2">
-                  <Label className="text-xs font-semibold">O escriba un mensaje propio:</Label>
-                  <Textarea
-                    placeholder="Escriba la respuesta del cliente..."
-                    rows={2}
-                    value={simularTexto}
-                    onChange={(e) => setSimularTexto(e.target.value)}
-                    className="text-xs resize-none"
+                <div className="space-y-1">
+                  <Label htmlFor="nombreDirecto" className="text-xs font-semibold">
+                    Nombre o Razón Social (Opcional):
+                  </Label>
+                  <Input
+                    id="nombreDirecto"
+                    placeholder="Ej. Distribuidora del Norte SAC"
+                    value={nuevoChatNombre}
+                    onChange={(e) => setNuevoChatNombre(e.target.value)}
+                    className="text-xs h-9"
                   />
                 </div>
               </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setModalSimular(false)}
-                  className="text-xs"
-                >
-                  Cerrar
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => handleSimularEntrante()}
-                  disabled={simulandoRespuesta}
-                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs gap-1.5"
-                >
-                  <Send className={`h-3.5 w-3.5 ${simulandoRespuesta ? "animate-spin" : ""}`} />
-                  {simulandoRespuesta ? "Emitiendo..." : "Emitir Mensaje Entrante"}
-                </Button>
-              </div>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setModalNuevoChat(false)}
+                className="text-xs"
+              >
+                Cancelar
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleCrearNuevoChat}
+                disabled={!nuevoChatTelefono.trim()}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs gap-1.5"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Abrir Chat
+              </Button>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
+      {/* MODAL: SIMULAR RESPUESTA DEL CLIENTE */}
+      {modalSimular && chatActivo && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 animate-fade-in">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-amber-500" />
+                  Simular Respuesta Entrante
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Prueba la recepción en tiempo real desde: {chatActivo.contact_name || chatActivo.phone_number}
+                </p>
+              </div>
+              <button
+                onClick={() => setModalSimular(false)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-slate-600 dark:text-slate-300">
+                Seleccione una respuesta rápida típica de un contribuyente o escriba un mensaje personalizado:
+              </p>
+
+              <div className="space-y-1.5">
+                {[
+                  "Buenas tardes contador, confirmo que recibí el cronograma. Mañana a primera hora le envío las facturas de ventas.",
+                  "Hola estimado, ya realicé el pago de la boleta de tributos mediante la banca por internet. ¿Le envío la constancia?",
+                  "Estimado asesor contable, acabo de recibir la alerta del Buzón SOL. Por favor indíqueme si requiere que ingresemos a subsanar.",
+                  "Perfecto, adjunto el reporte de inventario valorizado de este cierre de mes."
+                ].map((txt, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSimularEntrante(txt)}
+                    disabled={simulandoRespuesta}
+                    className="w-full text-left p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-950/30 transition-all text-[11px] leading-relaxed cursor-pointer"
+                  >
+                    💬 "{txt}"
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1 pt-2">
+                <Label className="text-xs font-semibold">O escriba un mensaje propio:</Label>
+                <Textarea
+                  placeholder="Escriba la respuesta del cliente..."
+                  rows={2}
+                  value={simularTexto}
+                  onChange={(e) => setSimularTexto(e.target.value)}
+                  className="text-xs resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setModalSimular(false)}
+                className="text-xs"
+              >
+                Cerrar
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => handleSimularEntrante()}
+                disabled={simulandoRespuesta}
+                className="bg-amber-600 hover:bg-amber-700 text-white text-xs gap-1.5"
+              >
+                <Send className={`h-3.5 w-3.5 ${simulandoRespuesta ? "animate-spin" : ""}`} />
+                {simulandoRespuesta ? "Emitiendo..." : "Emitir Mensaje Entrante"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* MODAL: VINCULAR ADJUNTO WHATSAPP A DOCUMENTO EXISTENTE */}
       {modalVincularOpen && mediaActionMsg && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
