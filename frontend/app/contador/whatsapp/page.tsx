@@ -194,6 +194,7 @@ export default function ContadorWhatsAppPage() {
   };
   const [mensajes, setMensajes] = useState<WhatsAppChatMensaje[]>([]);
   const [loadingMensajes, setLoadingMensajes] = useState(false);
+  const chatLoadSeqRef = useRef(0);
   const [inputMensaje, setInputMensaje] = useState("");
   const [enviandoMensaje, setEnviandoMensaje] = useState(false);
 
@@ -248,7 +249,7 @@ export default function ContadorWhatsAppPage() {
     setLoadingConversaciones(true);
     try {
       const res = await api.getWhatsAppConversaciones();
-      if (res.success && Array.isArray(res.conversaciones)) {
+      if (Array.isArray(res?.conversaciones)) {
         setConversaciones(res.conversaciones);
         // Si no hay chat seleccionado y hay conversaciones, seleccionar la primera
         if (!chatActivo && res.conversaciones.length > 0) {
@@ -264,29 +265,39 @@ export default function ContadorWhatsAppPage() {
 
   // Cargar mensajes de un chat
   const cargarMensajesChat = async (phone: string) => {
+    const seq = ++chatLoadSeqRef.current;
     setLoadingMensajes(true);
     try {
       const res = await api.getWhatsAppMensajes(phone);
-      if (res.success && Array.isArray(res.mensajes)) {
+      if (seq !== chatLoadSeqRef.current) return;
+      if (Array.isArray(res?.mensajes)) {
         setMensajes(res.mensajes);
         setTimeout(() => scrollToBottom(false), 80);
+      } else {
+        setMensajes([]);
       }
       // Marcar como leído
       await api.marcarWhatsAppChatLeido(phone).catch(() => { });
+      if (seq !== chatLoadSeqRef.current) return;
       // Actualizar contador en local
       setConversaciones((prev) =>
         prev.map((c) => (c.phone_number === phone ? { ...c, unread_count: 0 } : c))
       );
     } catch (err) {
+      if (seq !== chatLoadSeqRef.current) return;
       console.warn("Error al cargar mensajes:", err);
+      setMensajes([]);
     } finally {
-      setLoadingMensajes(false);
+      if (seq === chatLoadSeqRef.current) {
+        setLoadingMensajes(false);
+      }
     }
   };
 
   // Seleccionar conversación
   const seleccionarChat = (conv: WhatsAppConversacion) => {
     setChatActivo(conv);
+    setMensajes([]);
     cargarMensajesChat(conv.phone_number);
   };
 
@@ -304,8 +315,15 @@ export default function ContadorWhatsAppPage() {
 
       playNotificationSound();
 
-      // Si el mensaje pertenece al chat actualmente abierto
-      if (chatActivo && (msg.phone_number === chatActivo.phone_number || msg.phone_number.includes(chatActivo.phone_number) || chatActivo.phone_number.includes(msg.phone_number))) {
+      // Si el mensaje pertenece al chat actualmente abierto (comparación exacta por número o últimos 9 dígitos)
+      const msgPhone = String(msg.phone_number || "").replace(/\D/g, "");
+      const activePhone = String(chatActivo?.phone_number || "").replace(/\D/g, "");
+      const esMismoChat =
+        Boolean(activePhone) &&
+        (msgPhone === activePhone ||
+          (msgPhone.length <= 12 && activePhone.length <= 12 && msgPhone.slice(-9) === activePhone.slice(-9)));
+
+      if (chatActivo && esMismoChat) {
         setMensajes((prev) => {
           // Evitar duplicados por id o message_id
           if (prev.some((m) => m.id === msg.id || (m.message_id && m.message_id === msg.message_id))) {
@@ -382,7 +400,7 @@ export default function ContadorWhatsAppPage() {
         clienteRuc: chatActivo.cliente_ruc || undefined
       });
 
-      if (res.success && res.data) {
+      if (res?.data) {
         // Agregar optimistamente o confirmar
         setMensajes((prev) => {
           if (prev.some((m) => m.id === res.data.id || m.message_id === res.data.message_id)) {
