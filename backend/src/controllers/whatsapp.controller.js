@@ -1,7 +1,15 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { whatsappService } from '../services/whatsapp.service.js';
 import { Notificacion } from '../models/Notificacion.js';
 import { WhatsAppMensaje } from '../models/WhatsAppMensaje.js';
+import { Transaccion } from '../models/Transaccion.js';
+import { DocumentoSustento } from '../models/DocumentoSustento.js';
+import { Cliente } from '../models/Cliente.js';
+import { HistorialAuditoria } from '../models/HistorialAuditoria.js';
 import { ResponseView } from '../views/response.view.js';
+import { config } from '../config/env.js';
 
 /**
  * Controlador de WhatsApp Web JS (Patrón MVC en Tiempo Real)
@@ -233,6 +241,227 @@ export async function eliminarChat(req, res, next) {
       message: 'Conversación eliminada correctamente.',
       deletedCount
     });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Descargar o visualizar archivo multimedia recibido por WhatsApp
+ */
+export async function descargarMediaChat(req, res, next) {
+  try {
+    const { mensajeId } = req.params;
+    const download = req.query.download === 'true';
+    const msg = await WhatsAppMensaje.findById(mensajeId);
+
+    if (!msg || !msg.media_url) {
+      return ResponseView.error(res, 'Archivo adjunto no encontrado en el mensaje.', 404);
+    }
+
+    const filePath = path.join(config.uploadDir, path.basename(msg.media_url));
+    if (!fs.existsSync(filePath)) {
+      return ResponseView.error(res, 'El archivo físico no existe o fue eliminado del servidor.', 404);
+    }
+
+    const nombre = msg.media_name || path.basename(msg.media_url);
+    res.setHeader('Content-Type', msg.media_type || 'application/octet-stream');
+
+    if (download) {
+      return res.download(filePath, nombre);
+    }
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(nombre)}"`);
+    return fs.createReadStream(filePath).pipe(res);
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Copia el archivo de WhatsApp al formato sustento-... para vincularlo a una transacción
+ */
+function copiarMediaParaSustento(msg) {
+  const srcPath = path.join(config.uploadDir, path.basename(msg.media_url));
+  if (!fs.existsSync(srcPath)) {
+    const err = new Error('El archivo físico de WhatsApp no existe en el servidor.');
+    err.status = 404;
+    throw err;
+  }
+  const ext = path.extname(msg.media_name || msg.media_url) || '';
+  const nombreArchivo = `sustento-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+  const destPath = path.join(config.uploadDir, nombreArchivo);
+  fs.copyFileSync(srcPath, destPath);
+  const { size } = fs.statSync(destPath);
+  return {
+    nombreArchivo,
+    nombreOriginal: msg.media_name || nombreArchivo,
+    rutaArchivo: destPath,
+    mimeType: msg.media_type || 'application/octet-stream',
+    tamanoBytes: size
+  };
+}
+
+/**
+ * Vincular un adjunto recibido por WhatsApp a un documento (transacción) existente
+ */
+export async function vincularMediaADocumento(req, res, next) {
+  try {
+    const { mensajeId } = req.params;
+    const { transaccionId } = req.body || {};
+
+    if (!transaccionId) {
+      return ResponseView.error(res, 'Debe seleccionar un documento existente para vincular.', 400);
+    }
+
+    const msg = await WhatsAppMensaje.findById(mensajeId);
+    if (!msg || !msg.media_url) {
+      return ResponseView.error(res, 'El mensaje no contiene un archivo adjunto descargado.', 404);
+    }
+
+    const trx = await Transaccion.findById(transaccionId);
+    if (!trx) {
+      return ResponseView.error(res, 'Documento / transacción no encontrada.', 404);
+    }
+
+    let copia;
+    try {
+      copia = copiarMediaParaSustento(msg);
+    } catch (e) {
+      return ResponseView.error(res, e.message, e.status || 404);
+    }
+
+    const documentoId = await DocumentoSustento.create({
+      transaccionId: trx.id,
+      ...copia,
+      subidoPorUsuarioId: req.user.id,
+      estadoRevision: 'PENDIENTE'
+    });
+
+    const estadoAnterior = trx.estado_sustento;
+    await Transaccion.updateEstado(trx.id, 'SUSTENTO_RECIBIDO', trx.observaciones || null);
+
+    await HistorialAuditoria.create({
+      transaccionId: trx.id,
+      usuarioId: req.user.id,
+      accion: 'VINCULACION_WHATSAPP',
+      estadoAnterior,
+      estadoNuevo: 'SUSTENTO_RECIBIDO',
+      motivo: `Adjunto ${copia.nombreOriginal} vinculado desde WhatsApp (+${msg.phone_number})`
+    });
+
+    return ResponseView.success(res, {
+      message: 'Adjunto vinculado correctamente al documento.',
+      documentoId,
+      transaccionId: trx.id
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Crear un nuevo documento (transacción) y adjuntarle el archivo recibido por WhatsApp
+ */
+export async function crearDocumentoDesdeMedia(req, res, next) {
+  try {
+    const { mensajeId } = req.params;
+    const {
+      cliente_id,
+      periodo,
+      tipo_operacion = 'COMPRA',
+      comprobante_tipo = 'FACTURA',
+      numero_comprobante,
+      emisor_ruc = '',
+      emisor_razon_social = '',
+      fecha_emision,
+      moneda = 'PEN',
+      monto_total = 0,
+      observaciones = ''
+    } = req.body || {};
+
+    const msg = await WhatsAppMensaje.findById(mensajeId);
+    if (!msg || !msg.media_url) {
+      return ResponseView.error(res, 'El mensaje no contiene un archivo adjunto descargado.', 404);
+    }
+
+    const clienteIdFinal = cliente_id || msg.cliente_id;
+    if (!clienteIdFinal) {
+      return ResponseView.error(res, 'Debe seleccionar un cliente MYPE.', 400);
+    }
+    const cliente = await Cliente.findById(clienteIdFinal);
+    if (!cliente) {
+      return ResponseView.error(res, 'Cliente no encontrado.', 404);
+    }
+
+    const periodoClean = String(periodo || new Date().toISOString().slice(0, 7)).trim();
+    if (!/^\d{4}-\d{2}$/.test(periodoClean)) {
+      return ResponseView.error(res, 'El periodo fiscal debe tener formato YYYY-MM.', 400);
+    }
+
+    const numeroClean = String(numero_comprobante || '').trim();
+    if (!numeroClean) {
+      return ResponseView.error(res, 'Debe ingresar el número de comprobante o documento.', 400);
+    }
+
+    const montoNum = Number(monto_total);
+    if (!Number.isFinite(montoNum) || montoNum < 0) {
+      return ResponseView.error(res, 'El monto total debe ser válido (>= 0).', 400);
+    }
+
+    let copia;
+    try {
+      copia = copiarMediaParaSustento(msg);
+    } catch (e) {
+      return ResponseView.error(res, e.message, e.status || 404);
+    }
+
+    const monedaClean = String(moneda || 'PEN').trim().toUpperCase();
+    const igvNum = Math.round((montoNum - montoNum / 1.18) * 100) / 100;
+    const bancarizado = (monedaClean === 'PEN' && montoNum >= 2000) || (monedaClean === 'USD' && montoNum >= 500);
+
+    const newTrxId = await Transaccion.create({
+      cliente_id: Number(clienteIdFinal),
+      periodo: periodoClean,
+      tipo_operacion: String(tipo_operacion || 'COMPRA').trim().toUpperCase(),
+      comprobante_tipo: String(comprobante_tipo || 'FACTURA').trim().toUpperCase(),
+      numero_comprobante: numeroClean,
+      emisor_ruc: String(emisor_ruc || '').trim() || null,
+      emisor_razon_social: String(emisor_razon_social || '').trim() || null,
+      fecha_emision: String(fecha_emision || '').trim() || new Date().toISOString().slice(0, 10),
+      moneda: monedaClean,
+      monto_total: Math.round(montoNum * 100) / 100,
+      monto_igv: igvNum,
+      requiere_bancarizacion: bancarizado ? 1 : 0,
+      estado_sustento: 'SUSTENTO_RECIBIDO',
+      observaciones: String(observaciones || '').trim() || `Adjunto recibido por WhatsApp: ${copia.nombreOriginal}`
+    });
+
+    const documentoId = await DocumentoSustento.create({
+      transaccionId: newTrxId,
+      ...copia,
+      subidoPorUsuarioId: req.user.id,
+      estadoRevision: 'PENDIENTE'
+    });
+
+    await HistorialAuditoria.create({
+      transaccionId: newTrxId,
+      usuarioId: req.user.id,
+      accion: 'CREACION_DESDE_WHATSAPP',
+      estadoAnterior: null,
+      estadoNuevo: 'SUSTENTO_RECIBIDO',
+      motivo: `Documento creado y adjunto ${copia.nombreOriginal} vinculado desde WhatsApp (+${msg.phone_number})`
+    });
+
+    const transaccion = await Transaccion.findById(newTrxId);
+    return ResponseView.success(
+      res,
+      {
+        message: 'Documento creado y archivo adjuntado correctamente.',
+        transaccion,
+        documentoId
+      },
+      201
+    );
   } catch (error) {
     next(error);
   }

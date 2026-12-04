@@ -55,6 +55,10 @@ import {
 export default function ContadorWhatsAppPage() {
   const {
     clientes,
+    transacciones,
+    periodosFiscales,
+    periodoFiscalActivo,
+    loadAllData,
     whatsappStatus,
     loadingWhatsApp,
     initializingWhatsApp,
@@ -99,6 +103,95 @@ export default function ContadorWhatsAppPage() {
   const [conversaciones, setConversaciones] = useState<WhatsAppConversacion[]>([]);
   const [loadingConversaciones, setLoadingConversaciones] = useState(false);
   const [chatActivo, setChatActivo] = useState<WhatsAppConversacion | null>(null);
+  const [mediaActionMsg, setMediaActionMsg] = useState<WhatsAppChatMensaje | null>(null);
+  const [modalVincularOpen, setModalVincularOpen] = useState(false);
+  const [selectedTrxVincularId, setSelectedTrxVincularId] = useState<string>("");
+  const [vinculandoMedia, setVinculandoMedia] = useState(false);
+
+  const [modalCrearDocOpen, setModalCrearDocOpen] = useState(false);
+  const [creandoDocMedia, setCreandoDocMedia] = useState(false);
+  const [docClienteId, setDocClienteId] = useState<string>("");
+  const [docPeriodo, setDocPeriodo] = useState<string>(periodoFiscalActivo || "");
+  const [docTipoOp, setDocTipoOp] = useState<string>("COMPRA");
+  const [docTipoComp, setDocTipoComp] = useState<string>("FACTURA");
+  const [docNumeroComp, setDocNumeroComp] = useState<string>("");
+  const [docFechaEmision, setDocFechaEmision] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [docMoneda, setDocMoneda] = useState<string>("PEN");
+  const [docMontoTotal, setDocMontoTotal] = useState<string>("0");
+  const [docEmisorRuc, setDocEmisorRuc] = useState<string>("");
+  const [docEmisorRazon, setDocEmisorRazon] = useState<string>("");
+  const [docObservaciones, setDocObservaciones] = useState<string>("");
+
+  const abrirModalVincularMedia = (m: WhatsAppChatMensaje) => {
+    setMediaActionMsg(m);
+    const clienteId = m.cliente_id || chatActivo?.cliente_id;
+    const candidatos = clienteId
+      ? transacciones.filter((t) => Number(t.cliente_id) === Number(clienteId))
+      : transacciones;
+    setSelectedTrxVincularId(candidatos[0]?.id ? String(candidatos[0].id) : "");
+    setModalVincularOpen(true);
+  };
+
+  const abrirModalCrearDocMedia = (m: WhatsAppChatMensaje) => {
+    setMediaActionMsg(m);
+    const clienteId = m.cliente_id || chatActivo?.cliente_id || clientes[0]?.id;
+    setDocClienteId(clienteId ? String(clienteId) : "");
+    setDocPeriodo(periodoFiscalActivo || periodosFiscales[0]?.codigo || new Date().toISOString().slice(0, 7));
+    setDocTipoOp("COMPRA");
+    setDocTipoComp("FACTURA");
+    setDocNumeroComp("");
+    setDocFechaEmision(new Date().toISOString().slice(0, 10));
+    setDocMoneda("PEN");
+    setDocMontoTotal("0");
+    setDocEmisorRuc("");
+    setDocEmisorRazon("");
+    setDocObservaciones(`Adjunto recibido por WhatsApp: ${m.media_name || "archivo"}`);
+    setModalCrearDocOpen(true);
+  };
+
+  const handleConfirmarVincularMedia = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mediaActionMsg || !selectedTrxVincularId) return;
+    setVinculandoMedia(true);
+    try {
+      const res = await api.vincularWhatsAppMedia(mediaActionMsg.id, Number(selectedTrxVincularId));
+      setModalVincularOpen(false);
+      await loadAllData();
+      window.alert(res.message || "Adjunto vinculado correctamente al documento.");
+    } catch (err: any) {
+      window.alert(err.message || "Error al vincular adjunto.");
+    } finally {
+      setVinculandoMedia(false);
+    }
+  };
+
+  const handleConfirmarCrearDocMedia = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mediaActionMsg || !docClienteId || !docNumeroComp.trim()) return;
+    setCreandoDocMedia(true);
+    try {
+      const res = await api.crearDocumentoDesdeWhatsAppMedia(mediaActionMsg.id, {
+        cliente_id: Number(docClienteId),
+        periodo: docPeriodo,
+        tipo_operacion: docTipoOp,
+        comprobante_tipo: docTipoComp,
+        numero_comprobante: docNumeroComp.trim(),
+        emisor_ruc: docEmisorRuc.trim() || undefined,
+        emisor_razon_social: docEmisorRazon.trim() || undefined,
+        fecha_emision: docFechaEmision,
+        moneda: docMoneda,
+        monto_total: Number(docMontoTotal) || 0,
+        observaciones: docObservaciones.trim() || undefined,
+      });
+      setModalCrearDocOpen(false);
+      await loadAllData();
+      window.alert(res.message || "Documento creado y adjunto vinculado correctamente.");
+    } catch (err: any) {
+      window.alert(err.message || "Error al crear documento desde adjunto.");
+    } finally {
+      setCreandoDocMedia(false);
+    }
+  };
   const [mensajes, setMensajes] = useState<WhatsAppChatMensaje[]>([]);
   const [loadingMensajes, setLoadingMensajes] = useState(false);
   const [inputMensaje, setInputMensaje] = useState("");
@@ -848,9 +941,38 @@ export default function ContadorWhatsAppPage() {
 
                             {/* Contenido multimedia si existe */}
                             {m.media_url && (
-                              <div className="mb-2 p-2 rounded-lg bg-black/5 dark:bg-white/10 flex items-center gap-2">
-                                <FileText className="h-4 w-4 text-emerald-600" />
-                                <span className="text-[11px] font-mono truncate">{m.media_name || "Archivo adjunto"}</span>
+                              <div className="mb-2 p-2.5 rounded-lg bg-black/5 dark:bg-white/10 space-y-2">
+                                <div className="flex items-center gap-2">
+                                  <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
+                                  <span className="text-[11px] font-mono truncate">{m.media_name || "Archivo adjunto"}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      api.downloadWhatsAppMedia(m.id, m.media_name || "adjunto").catch((err) =>
+                                        window.alert(err.message || "Error al descargar archivo")
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded bg-white/90 dark:bg-slate-900/90 hover:bg-white text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Download className="h-3 w-3" /> Descargar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirModalVincularMedia(m)}
+                                    className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Paperclip className="h-3 w-3" /> Vincular
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirModalCrearDocMedia(m)}
+                                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Plus className="h-3 w-3" /> Crear Doc.
+                                  </button>
+                                </div>
                               </div>
                             )}
 
@@ -1434,6 +1556,181 @@ export default function ContadorWhatsAppPage() {
                 {simulandoRespuesta ? "Emitiendo..." : "Emitir Mensaje Entrante"}
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: VINCULAR ADJUNTO WHATSAPP A DOCUMENTO EXISTENTE */}
+      {modalVincularOpen && mediaActionMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Paperclip className="w-4 h-4 text-blue-600" />
+                Vincular Adjunto a Documento
+              </h3>
+              <button type="button" onClick={() => setModalVincularOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Archivo: <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{mediaActionMsg.media_name}</span>
+            </p>
+            <form onSubmit={handleConfirmarVincularMedia} className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <Label className="text-xs">Seleccione el documento / transacción *</Label>
+                <select
+                  value={selectedTrxVincularId}
+                  onChange={(e) => setSelectedTrxVincularId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs"
+                  required
+                >
+                  <option value="">Seleccione un documento...</option>
+                  {transacciones
+                    .filter((t) => {
+                      const cid = mediaActionMsg.cliente_id || chatActivo?.cliente_id;
+                      return !cid || Number(t.cliente_id) === Number(cid);
+                    })
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.periodo} | {t.comprobante_tipo} {t.numero_comprobante} | {t.cliente_razon_social} (S/ {Number(t.monto_total).toFixed(2)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setModalVincularOpen(false)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" size="sm" disabled={vinculandoMedia || !selectedTrxVincularId} className="bg-blue-600 hover:bg-blue-700 text-white font-semibold">
+                  {vinculandoMedia ? "Vinculando..." : "Vincular Adjunto"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CREAR NUEVO DOCUMENTO DESDE ADJUNTO WHATSAPP */}
+      {modalCrearDocOpen && mediaActionMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-600" />
+                Crear Documento con Adjunto de WhatsApp
+              </h3>
+              <button type="button" onClick={() => setModalCrearDocOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Archivo: <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{mediaActionMsg.media_name}</span>
+            </p>
+            <form onSubmit={handleConfirmarCrearDocMedia} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Cliente MYPE *</Label>
+                  <select
+                    value={docClienteId}
+                    onChange={(e) => setDocClienteId(e.target.value)}
+                    className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs"
+                    required
+                  >
+                    <option value="">Seleccione cliente...</option>
+                    {clientes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.razon_social} ({c.ruc})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Periodo Fiscal *</Label>
+                  {periodosFiscales.length > 0 ? (
+                    <select
+                      value={docPeriodo}
+                      onChange={(e) => setDocPeriodo(e.target.value)}
+                      className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs"
+                      required
+                    >
+                      {periodosFiscales.map((p) => (
+                        <option key={p.codigo} value={p.codigo}>
+                          {p.nombre} ({p.codigo})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input value={docPeriodo} onChange={(e) => setDocPeriodo(e.target.value)} placeholder="YYYY-MM" className="h-9 text-xs" required />
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Operación</Label>
+                  <select value={docTipoOp} onChange={(e) => setDocTipoOp(e.target.value)} className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs">
+                    <option value="COMPRA">Compra</option>
+                    <option value="GASTO_BANCARIZADO">Gasto Bancarizado</option>
+                    <option value="SERVICIO">Servicio</option>
+                    <option value="VENTA">Venta</option>
+                    <option value="INGRESO">Ingreso</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Tipo Documento</Label>
+                  <select value={docTipoComp} onChange={(e) => setDocTipoComp(e.target.value)} className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs">
+                    <option value="FACTURA">Factura</option>
+                    <option value="BOLETA">Boleta</option>
+                    <option value="RECIBO_HONORARIOS">Recibo por Honorarios</option>
+                    <option value="VOUCHER">Voucher / Constancia</option>
+                    <option value="OTRO">Otro</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">N° Comprobante *</Label>
+                  <Input value={docNumeroComp} onChange={(e) => setDocNumeroComp(e.target.value)} placeholder="Ej: F001-000123" className="h-9 text-xs" required />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Fecha Emisión</Label>
+                  <Input type="date" value={docFechaEmision} onChange={(e) => setDocFechaEmision(e.target.value)} className="h-9 text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Moneda</Label>
+                  <select value={docMoneda} onChange={(e) => setDocMoneda(e.target.value)} className="w-full h-9 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs">
+                    <option value="PEN">PEN (S/)</option>
+                    <option value="USD">USD ($)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Monto Total</Label>
+                  <Input type="number" step="0.01" min="0" value={docMontoTotal} onChange={(e) => setDocMontoTotal(e.target.value)} className="h-9 text-xs" />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">RUC Emisor</Label>
+                  <Input value={docEmisorRuc} onChange={(e) => setDocEmisorRuc(e.target.value)} placeholder="Opcional" className="h-9 text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Razón Social Emisor</Label>
+                  <Input value={docEmisorRazon} onChange={(e) => setDocEmisorRazon(e.target.value)} placeholder="Opcional" className="h-9 text-xs" />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Observaciones</Label>
+                <Input value={docObservaciones} onChange={(e) => setDocObservaciones(e.target.value)} className="h-9 text-xs" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setModalCrearDocOpen(false)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" size="sm" disabled={creandoDocMedia} className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
+                  {creandoDocMedia ? "Creando..." : "Crear y Adjuntar"}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

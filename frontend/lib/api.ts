@@ -595,6 +595,58 @@ export const api = {
     request(`/whatsapp/chat/${encodeURIComponent(phoneNumber)}`, {
       method: "DELETE",
     }),
+  downloadWhatsAppMedia: async (mensajeId: number, filename: string) => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE_URL}/whatsapp/chat/media/${mensajeId}?download=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      let msg = "No se pudo descargar el archivo adjunto.";
+      try {
+        const errData = await res.json();
+        msg = errData.error || errData.message || msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "adjunto";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  vincularWhatsAppMedia: (mensajeId: number, transaccionId: number): Promise<{ success: boolean; message: string; documentoId: number; transaccionId: number }> =>
+    request(`/whatsapp/chat/media/${mensajeId}/vincular`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transaccionId }),
+    }),
+  crearDocumentoDesdeWhatsAppMedia: (
+    mensajeId: number,
+    payload: {
+      cliente_id: number;
+      periodo: string;
+      tipo_operacion?: string;
+      comprobante_tipo?: string;
+      numero_comprobante: string;
+      emisor_ruc?: string;
+      emisor_razon_social?: string;
+      fecha_emision?: string;
+      moneda?: string;
+      monto_total: number;
+      observaciones?: string;
+    }
+  ): Promise<{ success: boolean; message: string; transaccion: any; documentoId: number }> =>
+    request(`/whatsapp/chat/media/${mensajeId}/crear-documento`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   simularWhatsAppEntrante: (data: { from: string; senderName?: string; text: string; mediaUrl?: string; mediaType?: string; mediaName?: string }): Promise<{ success: boolean; message: string; data: any }> =>
     request("/whatsapp/chat/simulate-incoming", {
       method: "POST",

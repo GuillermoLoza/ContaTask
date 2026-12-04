@@ -13,6 +13,9 @@ import {
   enviarMensajeChat,
   marcarChatLeido,
   eliminarChat,
+  descargarMediaChat,
+  vincularMediaADocumento,
+  crearDocumentoDesdeMedia,
   simularMensajeEntrante
 } from '../controllers/whatsapp.controller.js';
 import { authenticateToken, requireRole } from '../middlewares/auth.middleware.js';
@@ -37,6 +40,9 @@ router.get('/chat/:phoneNumber/mensajes', authenticateToken, getMensajesPorTelef
 router.post('/chat/send', authenticateToken, enviarMensajeChat);
 router.patch('/chat/:phoneNumber/read', authenticateToken, marcarChatLeido);
 router.delete('/chat/:phoneNumber', authenticateToken, eliminarChat);
+router.get('/chat/media/:mensajeId', authenticateToken, descargarMediaChat);
+router.post('/chat/media/:mensajeId/vincular', authenticateToken, requireRole('CONTADOR'), vincularMediaADocumento);
+router.post('/chat/media/:mensajeId/crear-documento', authenticateToken, requireRole('CONTADOR'), crearDocumentoDesdeMedia);
 router.post('/chat/simulate-incoming', authenticateToken, simularMensajeEntrante);
 
 export default router;

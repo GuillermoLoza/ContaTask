@@ -9,9 +9,11 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   DisconnectReason,
   Browsers,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  downloadMediaMessage
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
+import { config } from '../config/env.js';
 import { Notificacion } from '../models/Notificacion.js';
 import { HistorialAuditoria } from '../models/HistorialAuditoria.js';
 import { WhatsAppMensaje } from '../models/WhatsAppMensaje.js';
@@ -120,18 +122,84 @@ export class WhatsAppBaileysService extends EventEmitter {
               const phone = await this.resolvePhoneNumber(sock, msg.key);
               if (!phone) continue;
               const pushName = msg.pushName || '';
-              const text = msg.message.conversation ||
-                           msg.message.extendedTextMessage?.text ||
-                           msg.message.imageMessage?.caption ||
-                           msg.message.documentMessage?.title ||
-                           '';
-              if (text && text.trim().length > 0) {
+              const innerMsg =
+                msg.message?.ephemeralMessage?.message ||
+                msg.message?.viewOnceMessage?.message ||
+                msg.message?.viewOnceMessageV2?.message ||
+                msg.message?.documentWithCaptionMessage?.message ||
+                msg.message;
+
+              const docMsg = innerMsg?.documentMessage || null;
+              const imgMsg = innerMsg?.imageMessage || null;
+              const vidMsg = innerMsg?.videoMessage || null;
+              const audMsg = innerMsg?.audioMessage || null;
+              const mediaObj = docMsg || imgMsg || vidMsg || audMsg;
+
+              let mediaUrl = null;
+              let mediaType = null;
+              let mediaName = null;
+
+              if (mediaObj) {
+                mediaType = mediaObj.mimetype || 'application/octet-stream';
+                const rawName = docMsg?.fileName || docMsg?.title || '';
+                const extFromName = rawName ? path.extname(rawName) : '';
+                const extFromMime = mediaType.includes('pdf')
+                  ? '.pdf'
+                  : mediaType.includes('png')
+                    ? '.png'
+                    : mediaType.includes('webp')
+                      ? '.webp'
+                      : mediaType.includes('jpeg') || mediaType.includes('jpg')
+                        ? '.jpg'
+                        : mediaType.includes('text/plain')
+                          ? '.txt'
+                          : mediaType.includes('mp4')
+                            ? '.mp4'
+                            : mediaType.includes('ogg')
+                              ? '.ogg'
+                              : '';
+                const ext = extFromName || extFromMime || '.bin';
+                mediaName = rawName || `adjunto_${Date.now()}${ext}`;
+
+                try {
+                  if (!fs.existsSync(config.uploadDir)) {
+                    fs.mkdirSync(config.uploadDir, { recursive: true });
+                  }
+                  const savedFilename = `wa-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+                  const destPath = path.join(config.uploadDir, savedFilename);
+                  const buffer = await downloadMediaMessage(
+                    { ...msg, message: innerMsg },
+                    'buffer',
+                    {},
+                    { logger: this.logger, reuploadRequest: sock.updateMediaMessage }
+                  );
+                  if (buffer && buffer.length > 0) {
+                    fs.writeFileSync(destPath, buffer);
+                    mediaUrl = savedFilename;
+                  }
+                } catch (dlErr) {
+                  console.warn('[Baileys] No se pudo descargar adjunto multimedia:', dlErr?.message);
+                }
+              }
+
+              const text =
+                innerMsg?.conversation ||
+                innerMsg?.extendedTextMessage?.text ||
+                mediaObj?.caption ||
+                docMsg?.fileName ||
+                docMsg?.title ||
+                (mediaName ? `[Archivo: ${mediaName}]` : '');
+
+              if ((text && text.trim().length > 0) || mediaUrl) {
                 const saved = await WhatsAppMensaje.create({
                   messageId: msg.key.id,
                   phoneNumber: phone,
                   contactName: pushName,
                   fromMe,
-                  messageText: text,
+                  messageText: text || mediaName || '[Adjunto]',
+                  mediaUrl,
+                  mediaType,
+                  mediaName,
                   status: fromMe ? 'SENT' : 'DELIVERED',
                   isRead: fromMe,
                   timestamp: msg.messageTimestamp ? new Date(msg.messageTimestamp * 1000) : new Date()
