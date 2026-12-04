@@ -717,13 +717,13 @@ export class SireService {
 
     const updatePayload = esExcluir
       ? {
-          estado_cruce: 'EXCLUIDO',
-          motivo_exclusion: motivo || 'Excluido por el contador (Gasto no deducible Art. 44 LIR)'
-        }
+        estado_cruce: 'EXCLUIDO',
+        motivo_exclusion: motivo || 'Excluido por el contador (Gasto no deducible Art. 44 LIR)'
+      }
       : {
-          estado_cruce: comp.transaccion_id ? 'COINCIDE' : 'SOLO_SUNAT',
-          motivo_exclusion: null
-        };
+        estado_cruce: comp.transaccion_id ? 'COINCIDE' : 'SOLO_SUNAT',
+        motivo_exclusion: null
+      };
 
     await db('sire_comprobantes').where({ id: comprobanteId }).update(updatePayload);
 

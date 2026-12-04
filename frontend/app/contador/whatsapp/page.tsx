@@ -561,10 +561,10 @@ export default function ContadorWhatsAppPage() {
       </div>
 
       {activeTab === "chat" && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 h-[calc(100dvh-250px)] sm:h-[calc(100dvh-230px)] lg:h-[calc(100dvh-220px)] min-h-[460px] sm:min-h-[500px] lg:min-h-[540px]">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm rounded-xl overflow-hidden grid grid-cols-1 grid-rows-[minmax(0,1fr)] lg:grid-cols-12 h-[calc(100dvh-250px)] sm:h-[calc(100dvh-230px)] lg:h-[calc(100dvh-200px)] min-h-[460px] sm:min-h-[500px] lg:min-h-[520px]">
 
           {/* PANEL IZQUIERDO: LISTA DE CHATS (4 COLS) */}
-          <div className={`lg:col-span-4 border-r border-slate-200/80 dark:border-slate-800 flex flex-col h-full bg-slate-50/50 dark:bg-slate-900/60 ${chatActivo ? "hidden lg:flex" : "flex"}`}>
+          <div className={`lg:col-span-4 border-r border-slate-200/80 dark:border-slate-800 flex flex-col h-full min-h-0 overflow-hidden bg-slate-50/50 dark:bg-slate-900/60 ${chatActivo ? "hidden lg:flex" : "flex"}`}>
             {/* Header del panel de chats */}
             <div className="p-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 bg-white dark:bg-slate-900 shrink-0">
               <div className="flex items-center gap-2">
@@ -723,7 +723,7 @@ export default function ContadorWhatsAppPage() {
           </div>
 
           {/* PANEL DERECHO: CONVERSACIÓN ACTIVA (8 COLS) */}
-          <div className={`lg:col-span-8 flex flex-col h-full bg-slate-100/60 dark:bg-slate-950/70 relative ${chatActivo ? "flex" : "hidden lg:flex"}`}>
+          <div className={`lg:col-span-8 flex flex-col h-full min-h-0 overflow-hidden bg-slate-100/60 dark:bg-slate-950/70 relative ${chatActivo ? "flex" : "hidden lg:flex"}`}>
             {chatActivo ? (
               <>
                 {/* 1. HEADER DEL CHAT ACTIVO */}
@@ -769,17 +769,6 @@ export default function ContadorWhatsAppPage() {
 
                   {/* Acciones del chat activo */}
                   <div className="flex items-center gap-1.5">
-                    {/* Botón Simular Respuesta del Cliente */}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setModalSimular(true)}
-                      className="text-xs h-8 gap-1.5 bg-amber-50/60 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-100 cursor-pointer"
-                      title="Simular un mensaje entrante de este cliente para probar el tiempo real"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">Simular Respuesta</span>
-                    </Button>
 
                     <Button
                       size="sm"

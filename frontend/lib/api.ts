@@ -410,6 +410,27 @@ export const api = {
 
   getTransaccion: (id: number) => request(`/transacciones/${id}`),
 
+  createTransaccion: (payload: {
+    cliente_id: number;
+    periodo: string;
+    tipo_operacion?: string;
+    comprobante_tipo?: string;
+    numero_comprobante: string;
+    emisor_ruc?: string;
+    emisor_razon_social?: string;
+    fecha_emision?: string;
+    moneda?: string;
+    monto_total: number;
+    monto_igv?: number;
+    requiere_bancarizacion?: boolean;
+    observaciones?: string;
+  }) =>
+    request(`/transacciones`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   evaluarTransaccion: (id: number, accion: "APROBAR" | "RECHAZAR", motivo?: string) =>
     request(`/transacciones/${id}/evaluar`, {
       method: "PATCH",
