@@ -117,7 +117,8 @@ export class WhatsAppBaileysService extends EventEmitter {
               const fromMe = Boolean(msg.key.fromMe);
               const jid = msg.key.remoteJid || '';
               if (jid.includes('@g.us') || jid === 'status@broadcast') continue;
-              const phone = jid.split('@')[0];
+              const phone = await this.resolvePhoneNumber(sock, msg.key);
+              if (!phone) continue;
               const pushName = msg.pushName || '';
               const text = msg.message.conversation ||
                            msg.message.extendedTextMessage?.text ||
@@ -504,6 +505,41 @@ export class WhatsAppBaileysService extends EventEmitter {
   }
 
   /**
+   * Resuelve el número telefónico real (PN) cuando Baileys v7 entrega un JID @lid
+   */
+  async resolvePhoneNumber(sock, msgKey = {}) {
+    const jid = String(msgKey.remoteJid || '');
+    const alt = String(msgKey.remoteJidAlt || '');
+    const senderPn = String(msgKey.senderPn || '');
+
+    const extractDigits = (val) => String(val || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+
+    if (alt.includes('@s.whatsapp.net')) {
+      const pn = extractDigits(alt);
+      if (pn) return pn;
+    }
+
+    if (senderPn) {
+      const pn = extractDigits(senderPn);
+      if (pn) return pn;
+    }
+
+    if (jid.endsWith('@lid') && sock?.signalRepository?.lidMapping?.getPNForLID) {
+      try {
+        const mapped = await sock.signalRepository.lidMapping.getPNForLID(jid);
+        if (mapped) {
+          const pn = extractDigits(mapped);
+          if (pn) return pn;
+        }
+      } catch {
+        // fallback al JID original
+      }
+    }
+
+    return extractDigits(jid);
+  }
+
+  /**
    * Envía un mensaje de texto directamente a un número telefónico vía protocolo Baileys
    */
   async sendMessage(to, message) {
@@ -511,8 +547,20 @@ export class WhatsAppBaileysService extends EventEmitter {
       throw new Error('Debe especificar el número destinatario y el mensaje a enviar.');
     }
 
-    const digitsOnly = to.replace(/\D/g, '');
-    const cleanNumber = digitsOnly.startsWith('51') ? digitsOnly : `51${digitsOnly}`;
+    let digitsOnly = to.replace(/\D/g, '');
+    if (digitsOnly.length >= 14 && this.sock?.signalRepository?.lidMapping?.getPNForLID) {
+      try {
+        const mapped = await this.sock.signalRepository.lidMapping.getPNForLID(`${digitsOnly}@lid`);
+        if (mapped) {
+          const resolved = String(mapped).split('@')[0].split(':')[0].replace(/\D/g, '');
+          if (resolved) digitsOnly = resolved;
+        }
+      } catch {
+        // continuar con digitsOnly
+      }
+    }
+    const cleanNumber =
+      digitsOnly.length >= 14 || digitsOnly.startsWith('51') ? digitsOnly : `51${digitsOnly}`;
 
     if (cleanNumber.length < 9) {
       throw new Error(`Número telefónico inválido: ${to}.`);

@@ -591,6 +591,10 @@ export const api = {
     request(`/whatsapp/chat/${encodeURIComponent(phoneNumber)}/read`, {
       method: "PATCH",
     }),
+  deleteWhatsAppChat: (phoneNumber: string): Promise<{ success: boolean; message: string; deletedCount: number }> =>
+    request(`/whatsapp/chat/${encodeURIComponent(phoneNumber)}`, {
+      method: "DELETE",
+    }),
   simularWhatsAppEntrante: (data: { from: string; senderName?: string; text: string; mediaUrl?: string; mediaType?: string; mediaName?: string }): Promise<{ success: boolean; message: string; data: any }> =>
     request("/whatsapp/chat/simulate-incoming", {
       method: "POST",

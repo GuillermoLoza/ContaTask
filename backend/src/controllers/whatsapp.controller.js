@@ -223,6 +223,22 @@ export async function marcarChatLeido(req, res, next) {
 }
 
 /**
+ * Eliminar una conversación completa de WhatsApp por número telefónico
+ */
+export async function eliminarChat(req, res, next) {
+  try {
+    const { phoneNumber } = req.params;
+    const deletedCount = await WhatsAppMensaje.deleteConversacion(phoneNumber);
+    return ResponseView.success(res, {
+      message: 'Conversación eliminada correctamente.',
+      deletedCount
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * Simular mensaje recibido de un cliente (para demostración o pruebas en vivo)
  */
 export async function simularMensajeEntrante(req, res, next) {

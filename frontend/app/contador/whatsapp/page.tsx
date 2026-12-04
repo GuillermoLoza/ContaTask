@@ -34,6 +34,7 @@ import {
   DollarSign,
   Download,
   Filter,
+  Trash2,
   X
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -769,16 +770,35 @@ export default function ContadorWhatsAppPage() {
 
                   {/* Acciones del chat activo */}
                   <div className="flex items-center gap-1.5">
-
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={() => cargarMensajesChat(chatActivo.phone_number)}
                       disabled={loadingMensajes}
-                      className="text-xs h-8 p-2"
+                      className="text-xs h-8 p-2 cursor-pointer"
                       title="Refrescar mensajes"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${loadingMensajes ? "animate-spin" : ""}`} />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const label = chatActivo.contact_name || chatActivo.cliente_razon_social || `+${chatActivo.phone_number}`;
+                        if (!window.confirm(`¿Eliminar toda la conversación con ${label}?`)) return;
+                        try {
+                          await api.deleteWhatsAppChat(chatActivo.phone_number);
+                          setChatActivo(null);
+                          setMensajes([]);
+                          setConversaciones((prev) => prev.filter((c) => c.phone_number !== chatActivo.phone_number));
+                        } catch (err: any) {
+                          window.alert(err.message || "Error al eliminar conversación");
+                        }
+                      }}
+                      className="text-xs h-8 p-2 text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 border-rose-200 dark:border-rose-900 cursor-pointer"
+                      title="Eliminar conversación"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 </div>

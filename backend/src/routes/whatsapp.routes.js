@@ -12,6 +12,7 @@ import {
   getMensajesPorTelefono,
   enviarMensajeChat,
   marcarChatLeido,
+  eliminarChat,
   simularMensajeEntrante
 } from '../controllers/whatsapp.controller.js';
 import { authenticateToken, requireRole } from '../middlewares/auth.middleware.js';
@@ -35,6 +36,7 @@ router.get('/chat/conversaciones', authenticateToken, getConversaciones);
 router.get('/chat/:phoneNumber/mensajes', authenticateToken, getMensajesPorTelefono);
 router.post('/chat/send', authenticateToken, enviarMensajeChat);
 router.patch('/chat/:phoneNumber/read', authenticateToken, marcarChatLeido);
+router.delete('/chat/:phoneNumber', authenticateToken, eliminarChat);
 router.post('/chat/simulate-incoming', authenticateToken, simularMensajeEntrante);
 
 export default router;

@@ -188,4 +188,21 @@ export class WhatsAppMensaje {
         status: 'READ'
       });
   }
+
+  /**
+   * Elimina todos los mensajes de una conversación por número telefónico
+   */
+  static async deleteConversacion(phoneNumber) {
+    const cleanPhone = String(phoneNumber || '').replace(/\D/g, '');
+    if (!cleanPhone) return 0;
+
+    return db('whatsapp_mensajes')
+      .where(function() {
+        this.where('phone_number', cleanPhone);
+        if (cleanPhone.length <= 12) {
+          this.orWhere('phone_number', cleanPhone.slice(-9));
+        }
+      })
+      .del();
+  }
 }
